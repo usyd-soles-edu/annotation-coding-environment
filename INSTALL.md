@@ -1,6 +1,6 @@
 # Install ACE from source
 
-These instructions are for people who are comfortable using the command line. You need Git and `uv`, a Python package manager. Check whether you already have them before installing anything.
+These instructions assume you are comfortable using the command line. You need two tools: Git and `uv`, a Python package manager. The first two steps check whether you have them already and show you how to install them if you do not.
 
 ## 1. Check Git
 
@@ -14,13 +14,13 @@ If that prints a version number, Git is already installed.
 
 ### macOS
 
-If Git is missing, run:
+If Git is missing, install Apple's command line tools:
 
 ```bash
 xcode-select --install
 ```
 
-Follow the prompt to install Apple's command line tools, then open a new Terminal window and run `git --version` again.
+Follow the prompt, then open a new Terminal window and run `git --version` again.
 
 ### Windows
 
@@ -84,8 +84,30 @@ uv run ace
 
 ACE will open in your web browser.
 
-After the first install, run ACE from the project folder with:
+From then on, start ACE from the project folder with:
 
 ```bash
 uv run ace
 ```
+
+### Optional: run `ace` from any folder
+
+If you would rather start ACE from any folder, install your checkout as an editable tool:
+
+```bash
+uv tool install --editable .
+```
+
+This puts an `ace` command on your PATH that runs the checked-out source directly. Because it points at your checkout, code changes take effect the next time you start ACE. From any folder, run:
+
+```bash
+ace
+```
+
+If the project's dependencies change, return to the project folder first, then refresh the tool with:
+
+```bash
+uv tool install --editable . --reinstall
+```
+
+Prefer to stay project-local? `uv run ace` inside the project folder still works exactly as before.
