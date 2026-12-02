@@ -4,6 +4,8 @@ import csv
 import json
 import shutil
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from pathlib import Path
 
@@ -231,6 +233,107 @@ def test_agreement_clear_invalidates_in_flight_compute_worker(
     assert resp.status_code == 204
     _assert_expired_export_page(client.get("/api/agreement/export/results"))
     _assert_expired_export_page(client.get("/api/agreement/export/raw"))
+
+
+def test_replaced_worker_stops_at_next_source_checkpoint(client_with_agreement_files, monkeypatch):
+    from ace.services import agreement_computer as computer
+    from ace.services.agreement_loader import AgreementLoader
+    from ace.services.agreement_types import MatchedSource
+
+    client, paths = client_with_agreement_files
+    entered, release = threading.Event(), threading.Event()
+    visited = []
+    original_build = AgreementLoader.build_dataset
+    original_compute = computer.compute_agreement
+    old_thread = []
+
+    def build(loader):
+        dataset = original_build(loader)
+        if not old_thread:
+            old_thread.append(threading.get_ident())
+            dataset.sources = [MatchedSource(f"extra-{i}", str(i), "text") for i in range(1000)]
+        return dataset
+
+    def compute(dataset, progress_callback=None, **kwargs):
+        def checkpoint(done, stage):
+            if threading.get_ident() == old_thread[0]:
+                visited.append(done)
+                if done == 1:
+                    entered.set()
+                    assert release.wait(10)
+            progress_callback(done, stage)
+        return original_compute(dataset, progress_callback=checkpoint, **kwargs)
+
+    monkeypatch.setattr(AgreementLoader, "build_dataset", build)
+    monkeypatch.setattr(computer, "compute_agreement", compute)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(client.post, "/api/agreement/compute", data={"paths": json.dumps(paths)})
+        try:
+            assert entered.wait(5)
+            assert client.post("/api/agreement/clear").status_code == 204
+            assert client.post("/api/agreement/compute", data={"paths": json.dumps(paths)}).status_code == 200
+            new_dataset = client.app.state.agreement_dataset
+            new_progress = client.get("/api/agreement/progress").json()
+        finally:
+            release.set()
+        assert old.result(timeout=10).status_code == 204
+    assert visited == [0, 1]
+    assert client.app.state.agreement_dataset is new_dataset
+    assert client.get("/api/agreement/progress").json() == new_progress
+    assert new_progress["done"] and not new_progress["error"]
+
+
+@pytest.mark.parametrize("phase", ["loading", "rendering"])
+def test_replacement_during_load_or_render_keeps_new_results(client_with_agreement_files, monkeypatch, phase):
+    from ace.routes import api_support
+    from ace.services.agreement_loader import AgreementLoader
+
+    client, paths = client_with_agreement_files
+    entered, release = threading.Event(), threading.Event()
+    loaders = []
+    old_thread = []
+    old_loads = []
+    original_add = AgreementLoader.add_file
+    original_render = api_support._render_agreement_results
+
+    def wait_for_replacement():
+        entered.set()
+        assert release.wait(10)
+
+    def add(loader, path):
+        if not old_thread:
+            old_thread.append(threading.get_ident())
+        if loader not in loaders:
+            loaders.append(loader)
+        result = original_add(loader, path)
+        if threading.get_ident() == old_thread[0]:
+            old_loads.append(path)
+            if phase == "loading" and len(old_loads) == 1:
+                wait_for_replacement()
+        return result
+
+    def render(*args):
+        if phase == "rendering" and threading.get_ident() == old_thread[0]:
+            wait_for_replacement()
+        return original_render(*args)
+
+    monkeypatch.setattr(AgreementLoader, "add_file", add)
+    monkeypatch.setattr(api_support, "_render_agreement_results", render)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(client.post, "/api/agreement/compute", data={"paths": json.dumps(paths)})
+        try:
+            assert entered.wait(5)
+            assert client.post("/api/agreement/compute", data={"paths": json.dumps(paths)}).status_code == 200
+            replacement = client.app.state.agreement_loader
+            exports = [client.get(f"/api/agreement/export/{kind}").content for kind in ("raw", "results")]
+        finally:
+            release.set()
+        assert old.result(timeout=10).status_code == 204
+    assert client.app.state.agreement_loader is replacement
+    assert replacement.file_count == 2
+    assert [client.get(f"/api/agreement/export/{kind}").content for kind in ("raw", "results")] == exports
+    if phase == "loading":
+        assert old_loads == paths[:1]
 
 
 def test_agreement_preview_uses_form_paths_contract(client_with_agreement_files):

@@ -94,3 +94,58 @@ def test_sparse_sweep_counts_absence_once_instead_of_per_span(monkeypatch, size)
     assert all(counts == {1: 1, 0: size - 1} for counts in per_code.values())
     assert per_source == {"s": {1: size, 0: size * (size - 1)}}
     assert writes <= 4 * size, f"{size} sparse annotations required {writes} counter writes"
+
+
+def test_cancellation_interrupts_a_single_large_source_at_a_bounded_checkpoint():
+    reads = 0
+
+    class ObservedAnnotation(MatchedAnnotation):
+        def __getattribute__(self, name):
+            nonlocal reads
+            if name == "start_offset":
+                reads += 1
+            return super().__getattribute__(name)
+
+    class Cancelled(Exception):
+        pass
+
+    def cancel_check():
+        if reads >= 10:
+            raise Cancelled
+
+    dataset = AgreementDataset(
+        [MatchedSource("s", "S", "x" * 5000)],
+        [CoderInfo("a", "A", "a"), CoderInfo("b", "B", "b")],
+        [MatchedCode("Code")],
+        [ObservedAnnotation("s", "a", "Code", i, i + 1) for i in range(5000)], [],
+    )
+    with pytest.raises(Cancelled):
+        computer.compute_agreement(dataset, cancel_check=cancel_check)
+    assert 10 <= reads <= 1024
+
+
+def test_cancellation_interrupts_metric_calculations(monkeypatch):
+    computed = []
+    original = computer._compute_metrics_from_counts
+
+    class Cancelled(Exception):
+        pass
+
+    def calculate(*args):
+        computed.append(True)
+        return original(*args)
+
+    def cancel_check():
+        if computed:
+            raise Cancelled
+
+    dataset = AgreementDataset(
+        [MatchedSource("s", "S", "text")],
+        [CoderInfo("a", "A", "a"), CoderInfo("b", "B", "b")],
+        [MatchedCode(str(i)) for i in range(100)],
+        [MatchedAnnotation("s", "a", "0", 0, 4)], [],
+    )
+    monkeypatch.setattr(computer, "_compute_metrics_from_counts", calculate)
+    with pytest.raises(Cancelled):
+        computer.compute_agreement(dataset, cancel_check=cancel_check)
+    assert len(computed) == 1
