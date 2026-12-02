@@ -41,7 +41,7 @@ def test_batch_import_reads_source_order_once(tmp_db, tmp_path, count):
     conn.execute("UPDATE source SET sort_order = 30")
     conn.commit()
     path = tmp_path / "batch.csv"
-    path.write_text("id,text\nExisting,duplicate\nEmpty,\n" +
+    path.write_text("id,text\nExisting,Keep me\nEmpty,\n" +
                     "".join(f"S{i},Text {i}\n" for i in range(count)), encoding="utf-8")
     statements = []
     conn.set_trace_callback(statements.append)
