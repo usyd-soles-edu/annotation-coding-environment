@@ -207,7 +207,6 @@ def _clear_tabular_import_stage(request: Request) -> None:
     request.app.state.import_stage_token = None
     request.app.state.import_stage_project_path = None
     request.app.state.import_stage_row_count = None
-    request.app.state.import_match_review = None
 
 
 def _clear_last_import(request: Request) -> None:
@@ -246,7 +245,6 @@ from ace.routes.api_support import (
     _folder_import_preview_workspace_fragment,
     _folder_repreview_required_fragment,
     _import_result_fragment,
-    _get_undo_manager,
     _native_selection_path,
     _normalise_codebook_mapping_column,
     _oob_status,
@@ -524,16 +522,10 @@ async def import_commit(
     id_column: str = Form(default=""),
     text_columns: str = Form(default=""),
     stage_token: str = Form(default=""),
-    match_token: str = Form(default=""),
-    match_ids: list[str] = Form(default=[]),
-    match_policy: str = Form(default=""),
 ):
     """Commit the uploaded file: import selected columns as sources."""
     from ace.db.connection import open_project
     from ace.services.importer import ImportCancelled, import_csv
-    from ace.services.csv_reconciliation import (
-        CSVMatchReview, confirm_csv_matches, review_csv_matches,
-    )
 
     tmp_path = getattr(request.app.state, "import_tmp_path", None)
     current_token = getattr(request.app.state, "import_stage_token", None)
@@ -560,28 +552,6 @@ async def import_commit(
     active_job = getattr(request.app.state, "tabular_import_job", None)
     if active_job is not None and not active_job.done.is_set():
         return _oob_status("An import is already running. Wait or cancel it first.")
-    reconciliation = None
-    if match_policy not in {"", "separate_all"}:
-        return _oob_status("Choose a valid matching action.")
-    if match_token:
-        saved = getattr(request.app.state, "import_match_review", None)
-        if (not saved or saved[0] != stage_token or not match_token.isascii()
-                or not secrets.compare_digest(saved[1], match_token)):
-            return _oob_status("These matches are no longer current. Review the file again.")
-        review = saved[2]
-        if review.id_column != id_column or review.text_columns != tuple(text_col_list):
-            return _oob_status("The import columns changed. Review the matches again.")
-        try:
-            reconciliation = confirm_csv_matches(
-                review, match_ids, separate_all=match_policy == "separate_all",
-            )
-        except ValueError as exc:
-            return _oob_status(str(exc))
-    elif match_ids or match_policy:
-        return _oob_status("Review the file before choosing matches.")
-    matching_undo_manager = (
-        _get_undo_manager(request) if reconciliation and reconciliation.matches else None
-    )
     job = _TabularImportJob(
         stage_token, str(current_project),
         int(getattr(request.app.state, "import_stage_row_count", 0) or 0),
@@ -594,21 +564,10 @@ async def import_commit(
         try:
             conn = open_project(current_project)
             try:
-                if reconciliation is None:
-                    review = review_csv_matches(
-                        conn, Path(tmp_path), id_column, text_col_list,
-                        on_progress=job.set_processed,
-                        should_cancel=job.cancel.is_set,
-                    )
-                    if review is not None:
-                        job.finish("review")
-                        return review
-                kwargs = {} if reconciliation is None else {"reconciliation": reconciliation}
                 result = import_csv(
                     conn, tmp_path, id_column, text_col_list,
                     on_progress=job.set_processed,
                     should_cancel=job.cancel.is_set,
-                    **kwargs,
                 )
             finally:
                 conn.close()
@@ -630,23 +589,12 @@ async def import_commit(
     # The done callback and awaiting route may both publish the completion.
     # Keep one immutable receipt for this batch, including its returned button.
     removal_token = uuid.uuid4().hex
-    published = False
 
     def publish_completed_import(task: asyncio.Task) -> None:
-        nonlocal published
         try:
             finished = task.result()
         except BaseException:
             return
-        if published or isinstance(finished, CSVMatchReview):
-            return
-        published = True
-        if finished.matched_labels and matching_undo_manager is not None:
-            # Record even if another project opened after commit; reopening this
-            # project retains its existing session undo history.
-            matching_undo_manager.record_source_labels_match(
-                finished.matched_labels, removal_token, reconciliation.review.project,
-            )
         if (
             request.app.state.project_path == current_project
             and request.app.state.import_stage_token == stage_token
@@ -660,19 +608,6 @@ async def import_commit(
     try:
         result = await asyncio.shield(worker_task)
         publish_completed_import(worker_task)
-        if isinstance(result, CSVMatchReview):
-            if (request.app.state.project_path != current_project
-                    or request.app.state.import_stage_token != stage_token):
-                return _oob_status("This import preview is no longer current. Choose the file again.")
-            review_token = secrets.token_urlsafe(24)
-            request.app.state.import_match_review = (stage_token, review_token, result)
-            template = request.app.state.templates.env.get_template("_csv_matches.html")
-            # This new step has no transition to settle. Bind its controls
-            # synchronously so a first activation cannot precede HTMX setup.
-            return HTMLResponse(template.render(
-                review=result, stage_token=stage_token, match_token=review_token,
-                text_columns_json=json.dumps(text_col_list),
-            ), headers={"HX-Reswap": "innerHTML settle:0"})
         count, skipped, _ = result
     except asyncio.CancelledError:
         job.cancel.set()
@@ -687,12 +622,6 @@ async def import_commit(
     except Exception:
         return _oob_status(_friendly_import_error())
 
-    if reconciliation is not None and (
-        request.app.state.project_path != current_project
-        or request.app.state.import_stage_token != stage_token
-    ):
-        return _oob_status("The import finished in the previous project. Reopen it to inspect or undo its label matches.")
-
     # Clean up upload temp files. Native picker paths belong to the user.
     if request.app.state.import_stage_token == stage_token:
         _clear_tabular_import_stage(request)
@@ -705,28 +634,12 @@ async def import_commit(
             skipped=skipped,
             empty_skipped=result.empty_skipped,
             removal_token=removal_token,
-            matched_labels=len(result.matched_labels),
-        ),
-        # Match results expose Undo immediately; initialise it in the swap.
-        headers={"HX-Reswap": "innerHTML settle:0"} if reconciliation is not None else None,
+            csv_rows=Path(tmp_path).suffix.lower() == ".csv",
+            changed_id_created=result.changed_id_created,
+            id_column=id_column,
+            text_columns=text_col_list,
+        )
     )
-
-
-@router.post("/import/undo-matches")
-async def undo_import_matches(request: Request, match_token: str = Form(default="")):
-    manager = _get_undo_manager(request)
-    entry = manager.undo_stack[-1] if manager.undo_stack else None
-    if (entry is None or entry.op != "source_labels_match" or not match_token
-            or not match_token.isascii()
-            or not secrets.compare_digest(entry.payload["token"], match_token)):
-        return _oob_status("These matches cannot be undone here. Undo any later changes from the coding page first.")
-    try:
-        with _project_db(request) as conn:
-            manager.undo(conn)
-    except ValueError as exc:
-        return _oob_status(str(exc))
-    return HTMLResponse('<p id="csv-match-result">Label matches undone. New sources and existing text were kept. '
-                        'You can redo the matches from the coding page.</p>')
 
 
 @router.get("/import/progress")
