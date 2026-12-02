@@ -894,14 +894,26 @@ async def _csv_download(
     write_csv,
     download_name: str | None = None,
 ) -> Response:
-    """Prepare a CSV in a worker, then stream and clean up the temp file."""
+    """Capture the project and prepare its CSV using a worker-owned connection."""
     from datetime import datetime
 
     from ace.models.project import get_project
 
-    # Capture the project before yielding to the event loop. The connection is
-    # opened, used and closed entirely in the worker thread.
     project_path = request.app.state.project_path
+
+    def write_project_csv(output_path):
+        with _project_db(request, project_path=project_path) as conn:
+            project_name = get_project(conn)["name"]
+            write_csv(conn, output_path)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M")
+        return download_name or f"{project_name}_{suffix}_{timestamp}.csv"
+
+    return await _temporary_csv_download(write_project_csv)
+
+
+
+async def _temporary_csv_download(write_csv) -> Response:
+    """Run a path writer returning a filename, then stream and clean its CSV."""
     ownership_lock = threading.Lock()
     abandoned = False
     prepared_path: Path | None = None
@@ -910,14 +922,12 @@ async def _csv_download(
         nonlocal prepared_path
         tmp_path: Path | None = None
         try:
-            with _project_db(request, project_path=project_path) as conn:
-                project_name = get_project(conn)["name"]
-                tmp = tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".csv", delete=False, encoding="utf-8"
-                )
-                tmp_path = Path(tmp.name)
-                tmp.close()
-                write_csv(conn, tmp_path)
+            tmp = tempfile.NamedTemporaryFile(
+                mode="w", suffix=".csv", delete=False, encoding="utf-8"
+            )
+            tmp_path = Path(tmp.name)
+            tmp.close()
+            filename = write_csv(tmp_path)
         except BaseException:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
@@ -928,11 +938,11 @@ async def _csv_download(
                 tmp_path.unlink(missing_ok=True)
             else:
                 prepared_path = tmp_path
-        return tmp_path, project_name
+        return tmp_path, filename
 
     prepare_task = asyncio.create_task(asyncio.to_thread(prepare))
     try:
-        tmp_path, project_name = await asyncio.shield(prepare_task)
+        tmp_path, filename = await asyncio.shield(prepare_task)
     except asyncio.CancelledError:
         # Hand ownership back to the worker. Its cleanup survives repeated
         # cancellation and even shutdown of the request's event loop.
@@ -943,10 +953,7 @@ async def _csv_download(
             orphan.unlink(missing_ok=True)
         raise
     try:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M")
-        filename = _safe_filename(
-            download_name or f"{project_name}_{suffix}_{timestamp}.csv"
-        )
+        filename = _safe_filename(filename)
         return _TemporaryCsvResponse(
             tmp_path,
             media_type="text/csv",
