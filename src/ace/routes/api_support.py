@@ -2131,6 +2131,7 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
         state.agreement_progress = _agreement_progress(0, "", error=message)
         return None
 
+    loader = None
     try:
         loader = AgreementLoader()
         for p in path_list:
@@ -2176,3 +2177,6 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
     except Exception:
         logger.exception("agreement compute failed")
         return _fail("Agreement could not be computed.")
+    finally:
+        if loader is not None:
+            loader.release_extracted_data()
