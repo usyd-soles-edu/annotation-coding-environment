@@ -1,5 +1,6 @@
 """Connection manager for ACE project files."""
 
+import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -19,12 +20,17 @@ def create_project(
     Returns an open connection in WAL mode with foreign keys enabled.
     """
     path = Path(path)
-    if path.exists():
-        raise FileExistsError(f"Project file already exists: {path}")
+    # Reserve the name atomically. A separate exists() check lets two
+    # creators open the same database, then one can delete the other's file
+    # while cleaning up its failed initialisation.
+    with path.open("xb") as reserved:
+        file_stat = os.fstat(reserved.fileno())
+        file_identity = (file_stat.st_dev, file_stat.st_ino)
 
-    conn = sqlite3.connect(str(path))
-    conn.row_factory = sqlite3.Row
+    conn = None
     try:
+        conn = sqlite3.connect(str(path))
+        conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
         create_schema(conn)
 
@@ -39,19 +45,28 @@ def create_project(
         add_coder(conn, coder_name)
         return conn
     except Exception:
-        try:
-            conn.close()
-        except sqlite3.Error:
-            pass
-        for candidate in (
-            path,
-            path.with_name(f"{path.name}-wal"),
-            path.with_name(f"{path.name}-shm"),
-        ):
+        if conn is not None:
             try:
-                candidate.unlink(missing_ok=True)
-            except OSError:
+                conn.close()
+            except sqlite3.Error:
                 pass
+        try:
+            current_stat = path.stat()
+            still_owned = (current_stat.st_dev, current_stat.st_ino) == file_identity
+        except OSError:
+            still_owned = False
+        if still_owned:
+            for candidate in (
+                path.with_name(f"{path.name}-wal"),
+                path.with_name(f"{path.name}-shm"),
+                # Keep the name reserved until its sidecars are gone, so a
+                # retrying creator cannot lose its new WAL to this cleanup.
+                path,
+            ):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
         raise
 
 
