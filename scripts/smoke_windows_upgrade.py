@@ -19,11 +19,15 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPCookieProcessor, OpenerDirector, Request, build_opener, urlopen
 
 from smoke_packaged_server import request_json, stage_package
+
+
+OUTPUT_TAIL_BYTES = 64 * 1024
 
 
 @dataclass
@@ -32,6 +36,30 @@ class PackagedServer:
     port: int
     token: str
     opener: OpenerDirector
+    output: BinaryIO
+
+
+def startup_failure(
+    label: str, phase: str, elapsed: float, exit_code: int | None,
+    error: Exception, output: BinaryIO, token: str,
+) -> str:
+    """Return bounded diagnostics without exposing the launch credential."""
+    output.seek(0, os.SEEK_END)
+    size = output.tell()
+    output.seek(max(0, size - OUTPUT_TAIL_BYTES - len(token)))
+    tail = output.read(OUTPUT_TAIL_BYTES + len(token)).replace(
+        token.encode("utf-8"), b"[redacted]"
+    )[-OUTPUT_TAIL_BYTES:].decode("utf-8", errors="replace")
+    code = "still running at failure" if exit_code is None else (
+        f"{exit_code} (0x{exit_code & 0xFFFFFFFF:08X})"
+    )
+    reason = str(error).replace(token, "[redacted]")[:1000]
+    return (
+        f"{label} packaged server failed during {phase} after "
+        f"{elapsed:.2f}s; exit code: {code}. {reason}\n"
+        f"Startup output (last {OUTPUT_TAIL_BYTES} bytes, token redacted):\n"
+        f"{tail or '(no output captured)'}"
+    )
 
 
 def stage_previous_msi(installer: Path, directory: Path) -> Path:
@@ -95,7 +123,7 @@ def assert_alive(server: PackagedServer) -> None:
         raise RuntimeError("Packaged server did not authenticate its token")
 
 
-def start_server(binary: Path, directory: Path) -> PackagedServer:
+def start_server(binary: Path, directory: Path, *, label: str) -> PackagedServer:
     port = free_port()
     token = secrets.token_urlsafe(24)
     child_env = os.environ.copy()
@@ -104,19 +132,28 @@ def start_server(binary: Path, directory: Path) -> PackagedServer:
         "ACE_RUNTIME_FILE", "ACE_TEST_RUNTIME_FILE",
     ):
         child_env.pop(key, None)
-    process = subprocess.Popen(
-        [
-            str(binary), "--port", str(port), "--launcher-token", token,
-            "--idle-timeout-seconds", "120", "--no-kill-stale",
-        ],
-        cwd=directory,
-        env=child_env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # A temporary file drains output without a pipe buffer or reader thread.
+    # Only a bounded tail is read on failure; close it after stopping the child.
+    output = tempfile.TemporaryFile(mode="w+b", dir=directory)
+    started = time.monotonic()
+    try:
+        process = subprocess.Popen(
+            [
+                str(binary), "--port", str(port), "--launcher-token", token,
+                "--idle-timeout-seconds", "120", "--no-kill-stale",
+            ],
+            cwd=directory,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+    except BaseException:
+        output.close()
+        raise
     opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    server = PackagedServer(process, port, token, opener)
+    server = PackagedServer(process, port, token, opener, output)
+    phase = "readiness"
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -129,6 +166,7 @@ def start_server(binary: Path, directory: Path) -> PackagedServer:
                 time.sleep(0.1)
         else:
             raise RuntimeError("Packaged server did not become ready")
+        phase = "launch session"
         try:
             with opener.open(
                 f"http://127.0.0.1:{port}/launch?token={quote(token, safe='')}",
@@ -138,42 +176,57 @@ def start_server(binary: Path, directory: Path) -> PackagedServer:
         except (HTTPError, URLError, OSError):
             raise RuntimeError("Packaged server did not establish a launch session") from None
         return server
-    except BaseException:
-        force_stop(process)
+    except BaseException as error:
+        exit_code = process.poll()
+        elapsed = time.monotonic() - started
+        try:
+            force_stop(process)
+            if isinstance(error, Exception):
+                raise RuntimeError(startup_failure(
+                    label, phase, elapsed, exit_code, error, output, token,
+                )) from None
+        finally:
+            output.close()
         raise
 
 
 def stop_server(server: PackagedServer) -> None:
     try:
-        request_json(
-            server.opener, f"http://127.0.0.1:{server.port}/api/runtime/quit", data={}
-        )
-    except OSError:
-        pass
-    try:
-        server.process.wait(timeout=15)
-    except subprocess.TimeoutExpired:
-        force_stop(server.process)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and not port_closed(server.port):
-        time.sleep(0.1)
-    if not port_closed(server.port):
-        raise RuntimeError("Packaged server listener remained open after shutdown")
+        try:
+            request_json(
+                server.opener, f"http://127.0.0.1:{server.port}/api/runtime/quit", data={}
+            )
+        except OSError:
+            pass
+        try:
+            server.process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            force_stop(server.process)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not port_closed(server.port):
+            time.sleep(0.1)
+        if not port_closed(server.port):
+            raise RuntimeError("Packaged server listener remained open after shutdown")
+    finally:
+        server.output.close()
 
 
-def smoke(previous_msi: Path) -> None:
+def smoke(previous_msi: Path, *, previous_only: bool = False) -> None:
     if not sys.platform.startswith("win"):
         raise RuntimeError("The packaged upgrade smoke requires Windows")
     with tempfile.TemporaryDirectory(prefix="ace-windows-upgrade-") as directory:
         temp = Path(directory)
         previous_binary = stage_previous_msi(previous_msi, temp / "previous")
-        (temp / "current").mkdir()
-        _, current_binary = stage_package(temp / "current")
+        if not previous_only:
+            (temp / "current").mkdir()
+            _, current_binary = stage_package(temp / "current")
         previous: PackagedServer | None = None
         current: PackagedServer | None = None
         try:
-            previous = start_server(previous_binary, temp)
-            current = start_server(current_binary, temp)
+            previous = start_server(previous_binary, temp, label="previous")
+            if previous_only:
+                return
+            current = start_server(current_binary, temp, label="current")
             if previous.process.pid == current.process.pid or previous.port == current.port:
                 raise RuntimeError("Packaged servers did not start independently")
             assert_alive(previous)
@@ -190,6 +243,13 @@ def smoke(previous_msi: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("previous_msi", type=Path)
+    parser.add_argument(
+        "--previous-only", action="store_true",
+        help="Check the previous package before building the current installer",
+    )
     args = parser.parse_args()
-    smoke(args.previous_msi)
-    print("Previous and current packaged Windows servers ran concurrently")
+    smoke(args.previous_msi, previous_only=args.previous_only)
+    if args.previous_only:
+        print("Previous packaged Windows server passed startup preflight")
+    else:
+        print("Previous and current packaged Windows servers ran concurrently")
