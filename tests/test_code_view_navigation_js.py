@@ -15,3 +15,13 @@ def test_audit_navigation_ignores_superseded_responses():
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is unavailable")
+def test_audit_source_lookup_scales_and_refreshes():
+    script = Path(__file__).parent / "js" / "code_view_source_lookup.cjs"
+    result = subprocess.run(
+        ["node", str(script)], capture_output=True, text=True, timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
