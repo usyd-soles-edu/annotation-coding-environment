@@ -667,10 +667,12 @@ async def import_commit(
             review_token = secrets.token_urlsafe(24)
             request.app.state.import_match_review = (stage_token, review_token, result)
             template = request.app.state.templates.env.get_template("_csv_matches.html")
+            # This new step has no transition to settle. Bind its controls
+            # synchronously so a first activation cannot precede HTMX setup.
             return HTMLResponse(template.render(
                 review=result, stage_token=stage_token, match_token=review_token,
                 text_columns_json=json.dumps(text_col_list),
-            ))
+            ), headers={"HX-Reswap": "innerHTML settle:0"})
         count, skipped, _ = result
     except asyncio.CancelledError:
         job.cancel.set()
@@ -704,7 +706,9 @@ async def import_commit(
             empty_skipped=result.empty_skipped,
             removal_token=removal_token,
             matched_labels=len(result.matched_labels),
-        )
+        ),
+        # Match results expose Undo immediately; initialise it in the swap.
+        headers={"HX-Reswap": "innerHTML settle:0"} if reconciliation is not None else None,
     )
 
 
