@@ -7,6 +7,8 @@ from ace.db.connection import create_project
 from ace.models.assignment import _ensure_assignments_no_commit
 from ace.models.project import list_coders
 from ace.models.source import _add_source_no_commit
+from ace.models.annotation import get_annotations_for_source
+from ace.models.codebook import add_code
 from ace.services import coding_context_cache
 from ace.services.coding_context_cache import CodingContextCache
 from ace.services import text_splitter
@@ -169,3 +171,105 @@ def test_navigation_reuses_sentence_units_for_a_revisited_source(tmp_path, monke
             )
             assert response.status_code == 200
         assert len(calls) == 1
+
+
+def test_sentence_actions_share_cached_segmentation(tmp_path, monkeypatch):
+    project = tmp_path / "actions.ace"
+    conn = create_project(project, "Sentence actions")
+    coder_id = list_coders(conn)[0]["id"]
+    text = "First sentence. Second sentence. " * 40
+    source_id = _add_source_no_commit(conn, "Long", text, "row")
+    code_id = add_code(conn, "Theme", "#123456")
+    _ensure_assignments_no_commit(conn, coder_id)
+    conn.commit()
+    expected = text_splitter.split_into_units(text, ())
+    calls = []
+    original = text_splitter.split_into_units
+
+    def counted(value, headings):
+        calls.append((value, headings))
+        return original(value, headings)
+
+    monkeypatch.setattr(text_splitter, "split_into_units", counted)
+    app = create_app()
+    try:
+        with TestClient(app) as client:
+            app.state.project_path = str(project)
+            app.state.coder_id = coder_id
+            assert client.get("/code").status_code == 200
+
+            def action(path, sentence=0):
+                response = client.post(path, data={
+                    "code_id": code_id, "sentence_index": sentence, "current_index": 0,
+                })
+                assert response.status_code == 200
+
+            def spans():
+                return [(a["start_offset"], a["end_offset"]) for a in
+                        get_annotations_for_source(conn, source_id, coder_id)]
+
+            first = (expected[0]["start_offset"], expected[0]["end_offset"])
+            merged = (expected[0]["start_offset"], expected[1]["end_offset"])
+            action("/api/code/apply-sentence")
+            assert spans() == [first]
+            action("/api/code/apply-sentence", 1)
+            assert spans() == [merged]
+            action("/api/undo")
+            assert spans() == [first]
+            action("/api/redo")
+            assert spans() == [merged]
+            action("/api/code/delete-sentence", 1)
+            assert spans() == []
+            action("/api/undo")
+            assert spans() == [merged]
+            action("/api/code/apply-sentence")  # Toggle the merged code off.
+            assert spans() == []
+            assert len(calls) == 1
+    finally:
+        conn.close()
+
+
+def test_sentence_actions_refresh_after_external_content_changes(tmp_path, monkeypatch):
+    project = tmp_path / "changed.ace"
+    conn = create_project(project, "Changed source")
+    coder_id = list_coders(conn)[0]["id"]
+    text = "First. Second. " * 100
+    source_id = _add_source_no_commit(conn, "Long", text, "row")
+    code_id = add_code(conn, "Theme", "#123456")
+    _ensure_assignments_no_commit(conn, coder_id)
+    conn.commit()
+    calls = []
+    original = text_splitter.split_into_units
+
+    def counted(value, headings):
+        calls.append((value, headings))
+        return original(value, headings)
+
+    monkeypatch.setattr(text_splitter, "split_into_units", counted)
+    app = create_app()
+    try:
+        with TestClient(app) as client:
+            app.state.project_path = str(project)
+            app.state.coder_id = coder_id
+            assert client.get("/code").status_code == 200
+            changed = text.replace("First", "Other", 1)
+            conn.execute("UPDATE source_content SET content_text = ? WHERE source_id = ?",
+                         (changed, source_id))
+            conn.commit()
+            payload = {"code_id": code_id, "sentence_index": 0, "current_index": 0}
+            assert client.post("/api/code/apply-sentence", data=payload).status_code == 200
+            row = get_annotations_for_source(conn, source_id, coder_id)[0]
+            assert changed[row["start_offset"]:row["end_offset"]] == "Other."
+            assert client.post("/api/code/delete-sentence", data=payload).status_code == 200
+            assert get_annotations_for_source(conn, source_id, coder_id) == []
+            conn.execute(
+                "UPDATE source_content SET section_headings_json = '[[0, 14]]' WHERE source_id = ?",
+                (source_id,),
+            )
+            conn.commit()
+            assert client.post("/api/code/apply-sentence", data=payload).status_code == 200
+            row = get_annotations_for_source(conn, source_id, coder_id)[0]
+            assert (row["start_offset"], row["end_offset"]) == (0, 14)
+            assert len(calls) == 3  # Original, changed text, changed headings.
+    finally:
+        conn.close()
