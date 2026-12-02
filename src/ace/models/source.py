@@ -126,6 +126,10 @@ def _add_source_no_commit(
     return source_id
 
 
+def count_sources(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+
+
 def get_source(conn: sqlite3.Connection, source_id: str) -> sqlite3.Row:
     return conn.execute("SELECT * FROM source WHERE id = ?", (source_id,)).fetchone()
 

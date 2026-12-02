@@ -24,6 +24,7 @@ from ace.models.assignment import ensure_assignments, get_assignments_for_coder
 from ace.models.codebook import COLOUR_PALETTE, list_codes, list_codes_with_tree
 from ace.models.project import get_project
 from ace.models.source import (
+    count_sources,
     decode_section_heading_spans,
     get_source_content,
     list_sources,
@@ -197,8 +198,7 @@ def _global_coding_context(
 ) -> dict:
     """Build the project-wide coding data shared by every source."""
     project = get_project(conn)
-    sources = list_sources(conn)
-    total_sources = len(sources)
+    total_sources = count_sources(conn)
     project_file_stem = Path(project_path).stem if project_path else ""
 
     # Repair missing assignments in projects imported before reconciliation.
@@ -370,8 +370,7 @@ async def coding_page(
     db_gen = get_db(request)
     conn = next(db_gen)
     try:
-        sources = list_sources(conn)
-        if not sources:
+        if count_sources(conn) == 0:
             raise HtmxRedirect("/import")
 
         global_context = _global_coding_context(conn, coder_id, project_path)
