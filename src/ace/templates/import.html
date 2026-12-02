@@ -150,11 +150,13 @@
     });
     var step = document.getElementById(id);
     if (!step) return;
-    var title = step.querySelector(".ace-wizard-title, .ace-wizard-count, .ace-folder-preview-title");
+    setImportMessage("", "");
+    var title = step.querySelector(".ace-wizard-title, .ace-wizard-count, .ace-folder-preview-title, .ace-import-result-count");
     if (title) {
       if (!title.hasAttribute("tabindex")) title.setAttribute("tabindex", "-1");
       title.focus();
-      setImportMessage(title.textContent.trim(), "");
+      var live = document.getElementById("ace-live-region");
+      if (live) live.textContent = title.textContent.trim();
     }
   };
 
@@ -314,7 +316,7 @@
   });
 
   function setImportMappingControlsDisabled(form, disabled) {
-    form.querySelectorAll("#import-id-choice, [data-import-text-col], .ace-import-search, [data-import-preview-refresh], [name='match_ids']")
+    form.querySelectorAll("#import-id-choice, [data-import-text-col], .ace-import-search, [data-import-preview-refresh]")
       .forEach(function(control) { control.disabled = disabled; });
   }
 
@@ -325,11 +327,12 @@
     if (!form) return;
     delete form.dataset.importRunning;
     setImportMappingControlsDisabled(form, false);
-    var panel = form.querySelector("[data-import-progress-panel], #import-progress");
+    var panel = form.querySelector("#import-progress");
     if (panel) panel.hidden = true;
     var back = form.querySelector("[data-import-back]");
     if (back) back.disabled = false;
-    form.querySelectorAll("button[type=submit]").forEach(function(button) { button.disabled = false; });
+    var submit = form.querySelector("#import-submit");
+    if (submit) submit.disabled = false;
     var cancel = form.querySelector("[data-import-cancel]");
     if (cancel) {
       cancel.disabled = false;
@@ -344,7 +347,7 @@
       .then(function(data) {
         if (!form.isConnected || form.dataset.importRunning !== "1" || epoch !== importProgressEpoch) return;
         if (data) {
-          var progress = form.querySelector("progress");
+          var progress = form.querySelector("#import-progress-bar");
           var label = form.querySelector("[data-import-progress-text]");
           var cancel = form.querySelector("[data-import-cancel]");
           if (progress) {
@@ -372,7 +375,7 @@
 
   document.addEventListener("htmx:beforeRequest", function(evt) {
     var form = evt.detail.elt;
-    if (!form || !["import-form", "import-reconcile-form"].includes(form.id)) return;
+    if (!form || form.id !== "import-form") return;
     if (form.dataset.importRunning === "1") {
       evt.preventDefault();
       return;
@@ -381,11 +384,12 @@
     var epoch = ++importProgressEpoch;
     form.dataset.importRunning = "1";
     setImportMappingControlsDisabled(form, true);
-    var panel = form.querySelector("[data-import-progress-panel], #import-progress");
+    var panel = form.querySelector("#import-progress");
     if (panel) panel.hidden = false;
     var back = form.querySelector("[data-import-back]");
     if (back) back.disabled = true;
-    form.querySelectorAll("button[type=submit]").forEach(function(button) { button.disabled = true; });
+    var submit = form.querySelector("#import-submit");
+    if (submit) submit.disabled = true;
     setImportMessage("Importing sources…", "");
     importProgressTimer = setTimeout(function() { pollImportProgress(form, token, epoch); }, 250);
   });
@@ -393,7 +397,7 @@
   document.addEventListener("click", function(evt) {
     var cancel = evt.target.closest("[data-import-cancel]");
     if (!cancel) return;
-    var form = cancel.closest("#import-form, #import-reconcile-form");
+    var form = cancel.closest("#import-form");
     if (!form || form.dataset.importRunning !== "1") return;
     var token = form.querySelector('[name="stage_token"]')?.value || "";
     cancel.disabled = true;

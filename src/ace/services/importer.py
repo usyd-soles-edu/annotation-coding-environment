@@ -8,14 +8,10 @@ import sqlite3
 import stat
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from ace.services.csv_reconciliation import ConfirmedCSVMatches
 
 from ace.models.assignment import _ensure_assignments_no_commit
 from ace.models.source import _add_source_no_commit
@@ -30,7 +26,7 @@ class ImportResult:
     duplicate_skipped: int
     empty_skipped: int
     created_ids: list[str]
-    matched_labels: list[dict] = field(default_factory=list)
+    changed_id_created: int = 0
 
     def __iter__(self):
         yield self.created
@@ -67,7 +63,6 @@ def import_csv(
     tabular_data: tuple[list[dict], list[str]] | None = None,
     on_progress: Callable[[int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
-    reconciliation: "ConfirmedCSVMatches | None" = None,
 ) -> ImportResult:
     """Import rows from a CSV or Excel file as sources.
 
@@ -77,29 +72,23 @@ def import_csv(
     text retain their original strings; only CSV metadata is coerced to numbers
     (or None for empty cells). Excel retains its native cell value types.
 
-    Rows whose ``display_id`` already exists in the ``source`` table are
-    skipped (the existing text is preserved). Returns
+    CSV rows are skipped only when their ID (ignoring redundant decimal zeros),
+    text, sections and metadata match an existing row. Changed rows are added
+    separately. Excel retains label-only duplicate detection. Returns
     ``(created, skipped, created_ids)`` where ``created_ids`` is the list of
     new source ids (used by the 'Remove last import' button).
     """
     path = Path(path)
-    if reconciliation is not None and (
-        reconciliation.review.path != path
-        or reconciliation.review.id_column != id_column
-        or reconciliation.review.text_columns != tuple(text_columns)
-        or tabular_data is not None
-    ):
-        raise ValueError("The import columns or file changed. Review the matches again.")
     if tabular_data is None:
         with stream_tabular(path) as (columns, rows):
             return _import_tabular_rows(
                 conn, path, rows, columns, id_column, text_columns,
-                on_progress, should_cancel, reconciliation,
+                on_progress, should_cancel,
             )
     rows, columns = tabular_data
     return _import_tabular_rows(
         conn, path, rows, columns, id_column, text_columns,
-        on_progress, should_cancel, reconciliation,
+        on_progress, should_cancel,
     )
 
 
@@ -112,7 +101,6 @@ def _import_tabular_rows(
     text_columns: list[str],
     on_progress: Callable[[int], None] | None,
     should_cancel: Callable[[], bool] | None,
-    reconciliation: "ConfirmedCSVMatches | None" = None,
 ) -> ImportResult:
     if id_column not in columns:
         raise ValueError(
@@ -164,7 +152,7 @@ def _import_tabular_rows(
 
     return _insert_candidates(
         conn, candidates(), on_progress=on_progress, should_cancel=should_cancel,
-        reconciliation=reconciliation,
+        compare_csv_rows=path.suffix.lower() == ".csv",
     )
 
 
@@ -779,7 +767,7 @@ def _insert_candidates(
     *,
     on_progress: Callable[[int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
-    reconciliation: "ConfirmedCSVMatches | None" = None,
+    compare_csv_rows: bool = False,
 ) -> ImportResult:
     """Insert one prepared import batch atomically in candidate order."""
     if conn.in_transaction:
@@ -787,30 +775,38 @@ def _insert_candidates(
             "Cannot import sources inside an existing transaction."
         )
 
-    matched_labels = []
-    if reconciliation is not None:
-        from dataclasses import asdict
-        from ace.services.csv_reconciliation import apply_matches_no_commit, validate_review_file
-        validate_review_file(reconciliation, should_cancel)
-        matched_labels = [asdict(match) for match in reconciliation.matches]
-
     created_ids: list[str] = []
     duplicate_skipped = 0
+    changed_id_created = 0
     processed = 0
     transaction_started = False
+
+    def check_cancel() -> None:
+        if should_cancel is not None and should_cancel():
+            raise ImportCancelled
+
     try:
         conn.execute("BEGIN IMMEDIATE")
         transaction_started = True
-        if reconciliation is not None:
-            apply_matches_no_commit(conn, reconciliation)
-        existing = _existing_display_ids(conn)
+        if compare_csv_rows:
+            from ace.services.csv_duplicates import CSVRowIndex
+            csv_index = CSVRowIndex(conn, check_cancel)
+            existing = set()
+        else:
+            csv_index = None
+            existing = _existing_display_ids(conn)
         for candidate in candidates:
-            if should_cancel is not None and should_cancel():
-                raise ImportCancelled
+            check_cancel()
             processed += 1
+            identical = changed = False
+            if csv_index is not None and candidate is not None and not candidate.empty:
+                identical, changed = csv_index.classify(
+                    candidate.display_id, candidate.content_text,
+                    candidate.section_heading_spans, candidate.metadata,
+                )
             if candidate is None:
                 empty_skipped += 1
-            elif candidate.display_id in existing:
+            elif identical or (csv_index is None and candidate.display_id in existing):
                 duplicate_skipped += 1
             elif candidate.empty:
                 empty_skipped += 1
@@ -827,7 +823,9 @@ def _insert_candidates(
                         section_heading_spans=candidate.section_heading_spans,
                     )
                 )
-                existing.add(candidate.display_id)
+                if csv_index is None:
+                    existing.add(candidate.display_id)
+                changed_id_created += changed
             if on_progress is not None:
                 on_progress(processed)
         if should_cancel is not None and should_cancel():
@@ -835,15 +833,13 @@ def _insert_candidates(
         _ensure_assignments_no_commit(conn)
         if should_cancel is not None and should_cancel():
             raise ImportCancelled
-        if reconciliation is not None:
-            validate_review_file(reconciliation, should_cancel)
         conn.commit()
     except Exception:
         if transaction_started:
             conn.rollback()
         raise
     return ImportResult(
-        len(created_ids), duplicate_skipped, empty_skipped, created_ids, matched_labels
+        len(created_ids), duplicate_skipped, empty_skipped, created_ids, changed_id_created
     )
 
 

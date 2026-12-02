@@ -4701,6 +4701,10 @@
     const textHidden = form.querySelector("#import-text-cols");
     if (idHidden) idHidden.value = idCol;
     if (textHidden) textHidden.value = JSON.stringify(textCols);
+    const columnSummary = form.querySelector("[data-import-column-summary]");
+    if (columnSummary) {
+      columnSummary.textContent = `ID column: ${idCol} · Text columns: ${textCols.join(", ")}`;
+    }
 
     form.querySelectorAll(".ace-import-column-row").forEach(function (row) {
       const input = row.querySelector("[data-import-text-col]");
