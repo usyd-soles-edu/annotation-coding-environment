@@ -19,6 +19,8 @@ def _build_sparse_counts(
     coder_ids: Sequence[str],
     code_names: Sequence[str],
     progress_callback=None,
+    *,
+    cancel_check=None,
 ) -> tuple[dict[str, Counter[int]], dict[str, Counter[int]], dict[str, set[str]]]:
     """Build per-code/per-source bitmask counts and per-code source sets."""
     coder_bit = {cid: bit for bit, cid in enumerate(coder_ids)}
@@ -26,12 +28,16 @@ def _build_sparse_counts(
     source_by_key = {s.source_key: s for s in dataset.sources}
 
     code_source_sets: dict[str, set[str]] = {name: set() for name in code_names}
-    for ann in dataset.annotations:
+    for ann_i, ann in enumerate(dataset.annotations):
+        if cancel_check and ann_i % 1024 == 0:
+            cancel_check()
         if ann.code_name in code_source_sets:
             code_source_sets[ann.code_name].add(ann.source_key)
 
     annotations_by_source: dict[str, list] = defaultdict(list)
-    for ann in dataset.annotations:
+    for ann_i, ann in enumerate(dataset.annotations):
+        if cancel_check and ann_i % 1024 == 0:
+            cancel_check()
         if ann.source_key not in source_by_key:
             continue
         if ann.coder_id not in coder_bit:
@@ -57,7 +63,9 @@ def _build_sparse_counts(
             continue
 
         events: dict[int, list[tuple[int, int, int]]] = defaultdict(list)
-        for ann in annotations_by_source.get(source.source_key, []):
+        for ann_i, ann in enumerate(annotations_by_source.get(source.source_key, [])):
+            if cancel_check and ann_i % 1024 == 0:
+                cancel_check()
             start = max(0, min(ann.start_offset, text_len))
             end = max(0, min(ann.end_offset, text_len))
             if end <= start:
@@ -80,11 +88,15 @@ def _build_sparse_counts(
         source_ends: dict[int, int] = {}
 
         prev_pos: int | None = None
-        for pos in sorted(events):
+        for event_i, pos in enumerate(sorted(events)):
+            if cancel_check and event_i % 1024 == 0:
+                cancel_check()
             if prev_pos is not None and current_masks:
                 coded_width += pos - prev_pos
 
-            for delta, code_idx, bit in events[pos]:
+            for change_i, (delta, code_idx, bit) in enumerate(events[pos]):
+                if cancel_check and change_i and change_i % 1024 == 0:
+                    cancel_check()
                 key = (code_idx, bit)
                 before = active.get(key, 0)
                 after = before + delta
@@ -147,6 +159,8 @@ def _build_sparse_counts(
         })
 
     for name, counts in per_code_counts.items():
+        if cancel_check:
+            cancel_check()
         absent_width = total_coded_width - sum(counts.values())
         if absent_width:
             counts[0] = absent_width
@@ -161,13 +175,18 @@ def _build_sparse_counts(
 def compute_agreement(
     dataset: AgreementDataset,
     progress_callback=None,
+    *,
+    cancel_check=None,
 ) -> AgreementResult:
     """Compute all agreement metrics from a matched dataset.
 
     ``progress_callback`` is an optional ``Callable[[done, stage], None]``
     invoked during the expensive per-source counting loop. It is pure
-    synchronous code and must not block on I/O.
+    synchronous code and must not block on I/O. ``cancel_check`` may raise
+    to stop work between bounded counting chunks and metric calculations.
     """
+    if cancel_check:
+        cancel_check()
     if not dataset.annotations or not dataset.sources or not dataset.codes:
         empty = CodeMetrics(percent_agreement=0.0, n_positions=0)
         return AgreementResult(
@@ -191,11 +210,14 @@ def compute_agreement(
         coder_ids,
         code_names,
         progress_callback=progress_callback,
+        cancel_check=cancel_check,
     )
 
     # Compute per-code metrics
     per_code_results: dict[str, CodeMetrics] = {}
     for cn in code_names:
+        if cancel_check:
+            cancel_check()
         metrics = _compute_metrics_from_counts(per_code_counts[cn], coder_ids)
         metrics.n_sources = len(code_source_sets[cn])
         per_code_results[cn] = metrics
@@ -203,17 +225,21 @@ def compute_agreement(
     # Compute per-source metrics
     per_source_results: dict[str, CodeMetrics] = {}
     for src_key, counts in per_source_counts.items():
+        if cancel_check:
+            cancel_check()
         per_source_results[src_key] = _compute_metrics_from_counts(counts, coder_ids)
 
     # Compute overall (pooled across all codes)
     pooled_counts: Counter[int] = Counter()
     for cn in code_names:
+        if cancel_check:
+            cancel_check()
         pooled_counts.update(per_code_counts[cn])
     overall = _compute_metrics_from_counts(pooled_counts, coder_ids)
     overall.n_sources = len(dataset.sources)
 
     # Compute pairwise
-    pairwise = _compute_pairwise_from_counts(per_code_counts, coder_ids)
+    pairwise = _compute_pairwise_from_counts(per_code_counts, coder_ids, cancel_check=cancel_check)
 
     return AgreementResult(
         overall=overall,
@@ -572,6 +598,8 @@ def _collapse_counts_to_pair(
 def _compute_pairwise_from_counts(
     per_code_counts: dict[str, Counter[int]],
     coder_ids: Sequence[str],
+    *,
+    cancel_check=None,
 ) -> dict[tuple[str, str], "CodeMetrics"]:
     """Compute full CodeMetrics for each coder pair from pooled sparse counts."""
     pairwise: dict[tuple[str, str], CodeMetrics] = {}
@@ -581,6 +609,8 @@ def _compute_pairwise_from_counts(
             cid_i, cid_j = coder_ids[i], coder_ids[j]
             pair_counts: Counter[int] = Counter()
             for counts in per_code_counts.values():
+                if cancel_check:
+                    cancel_check()
                 pair_counts.update(_collapse_counts_to_pair(counts, i, j))
             pairwise[(cid_i, cid_j)] = _compute_metrics_from_counts(
                 pair_counts,

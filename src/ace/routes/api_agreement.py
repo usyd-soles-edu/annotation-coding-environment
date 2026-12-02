@@ -21,7 +21,9 @@ router = APIRouter(prefix="/api")
 from ace.routes.api_support import (
     _AGREEMENT_STALE,
     _agreement_error,
+    _agreement_is_current,
     _agreement_progress,
+    _agreement_snapshot,
     _clear_agreement_cache,
     _parse_agreement_paths,
     _render_agreement_preview,
@@ -72,7 +74,7 @@ async def agreement_compute(
         request.app.state.templates.env,
         generation,
     )
-    if html_out is _AGREEMENT_STALE:
+    if html_out is _AGREEMENT_STALE or not _agreement_is_current(request.app.state, generation):
         return Response(status_code=204)
 
     prog = getattr(request.app.state, "agreement_progress", {}) or {}
@@ -136,9 +138,7 @@ async def agreement_export_results(request: Request):
     import io
     from datetime import date
 
-    loader = getattr(request.app.state, "agreement_loader", None)
-    dataset = getattr(request.app.state, "agreement_dataset", None)
-    result = getattr(request.app.state, "agreement_result", None)
+    loader, dataset, result = _agreement_snapshot(request.app.state)
     if loader is None or loader.file_count < 2 or dataset is None or result is None:
         return _expired_agreement_export_response()
 
@@ -210,8 +210,7 @@ async def agreement_export_raw(request: Request):
     import io
     from datetime import date
 
-    loader = getattr(request.app.state, "agreement_loader", None)
-    dataset = getattr(request.app.state, "agreement_dataset", None)
+    loader, dataset, _result = _agreement_snapshot(request.app.state)
     if loader is None or loader.file_count < 2 or dataset is None:
         return _expired_agreement_export_response()
 
