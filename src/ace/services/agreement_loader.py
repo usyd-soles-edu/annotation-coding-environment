@@ -34,6 +34,13 @@ class AgreementLoader:
     def file_count(self) -> int:
         return len(self._files)
 
+    def release_extracted_data(self) -> None:
+        """Release matching inputs after use, retaining file metadata for exports.
+
+        This loader can no longer validate or rebuild its completed dataset.
+        """
+        self._file_data.clear()
+
     def add_file(self, path: Path | str) -> dict:
         """Add an .ace file. Returns metadata dict with coder_names, source_count, etc.
 
