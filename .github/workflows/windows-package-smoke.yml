@@ -25,9 +25,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows-packaged:
+  # Keep the old package's extraction cache out of the full upgrade check.
+  windows-previous-preflight:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v8.1.0
@@ -49,6 +50,30 @@ jobs:
           "ACE_PREVIOUS_MSI=$($oldMsi[0].FullName)" >> $env:GITHUB_ENV
       - name: Smoke-test previous packaged server
         run: uv run python scripts/smoke_windows_upgrade.py "$env:ACE_PREVIOUS_MSI" --previous-only
+
+  windows-packaged:
+    needs: windows-previous-preflight
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - name: Install Python dependencies
+        run: uv sync --locked
+      - name: Download previous Windows MSI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $oldDir = Join-Path $env:RUNNER_TEMP 'ace-previous-msi'
+          New-Item -ItemType Directory -Path $oldDir | Out-Null
+          gh release download v1.7.0 --repo $env:GITHUB_REPOSITORY --pattern '*.msi' --dir $oldDir
+          $oldMsi = @(Get-ChildItem $oldDir -Filter '*.msi')
+          if ($oldMsi.Count -ne 1) { throw 'Expected one previous Windows MSI' }
+          "ACE_PREVIOUS_MSI=$($oldMsi[0].FullName)" >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
