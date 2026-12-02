@@ -1,0 +1,49 @@
+<h1 class="ace-wizard-title" tabindex="-1">Review possible source matches</h1>
+<p>These labels have the same numeric value, but may identify different sources. Nothing has been imported yet.</p>
+<p>Matching changes only the existing source label to the incoming spelling. Existing text, coding and notes are kept, even when the incoming text differs. Label changes can be undone until ACE closes.</p>
+{% if review.truncated %}
+<p>There are more than 100 possible matches. Import all rows separately, or split the CSV to review matches in smaller batches.</p>
+{% endif %}
+<form id="import-reconcile-form" hx-post="/api/import/commit" hx-target="#step-done" hx-swap="innerHTML"
+      hx-on::after-request="window.handleImportCommit(event)">
+  <input type="hidden" name="stage_token" value="{{ stage_token }}">
+  <input type="hidden" name="match_token" value="{{ match_token }}">
+  <input type="hidden" name="id_column" value="{{ review.id_column }}">
+  <input type="hidden" name="text_columns" value="{{ text_columns_json }}">
+  {% for row in review.rows %}
+  <section class="ace-import-card" style="margin-bottom: var(--ace-space-4)">
+    <div class="ace-import-card-body">
+      <h2>Incoming label: <code>{{ row.label }}</code></h2>
+      <p>Incoming text (first 200 characters): {{ row.excerpt }}</p>
+      {% if row.differing_rows %}<p>This label occurs with different text in the file. Import it separately.</p>{% endif %}
+      {% if row.too_many_options %}<p>Too many existing sources share this numeric value. Import separately or review a smaller project.</p>{% endif %}
+      <label class="ace-import-field">
+        <span>How should {{ row.label }} be imported?</span>
+        <select name="match_ids" required {% if review.truncated %}disabled{% endif %}>
+          <option value="">Choose an action</option>
+          <option value="separate">Keep separate — import as a new source</option>
+          {% for option in row.options %}
+          {% if not option.blocked and not row.differing_rows and not row.too_many_options %}
+          <option value="{{ option.source_id }}">Match {{ option.label }} — keep its {{ 'DIFFERENT' if option.text_digest != row.text_digest else 'identical' }} existing text</option>
+          {% endif %}
+          {% endfor %}
+        </select>
+      </label>
+      {% for option in row.options %}
+      <p>Existing <code>{{ option.label }}</code>: {{ option.excerpt }}{% if option.text_digest != row.text_digest %} — Different text; matching keeps the existing text.{% endif %}{% if option.blocked %} — {{ option.blocked }} It cannot be matched.{% endif %}</p>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+  <div class="ace-import-actions">
+    <button class="ace-btn" type="button" data-import-back onclick="showStep('step-columns')">Back to columns</button>
+    {% if not review.truncated %}<button class="ace-btn ace-btn--primary" type="submit">Confirm choices and import</button>{% endif %}
+    <button class="ace-btn" type="submit" name="match_policy" value="separate_all" formnovalidate>Import all as separate sources</button>
+  </div>
+  <div class="ace-import-progress" data-import-progress-panel hidden>
+    <label for="reconcile-progress-bar">Importing sources</label>
+    <progress id="reconcile-progress-bar" value="0" max="1"></progress>
+    <p data-import-progress-text role="status" aria-live="polite">Importing sources…</p>
+    <button class="ace-btn" type="button" data-import-cancel>Cancel import</button>
+  </div>
+</form>

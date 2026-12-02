@@ -217,6 +217,7 @@ def _import_result_fragment(
     skipped: int = 0,
     empty_skipped: int = 0,
     removal_token: str = "",
+    matched_labels: int = 0,
 ) -> str:
     source_html = ""
     if source_label:
@@ -226,6 +227,19 @@ def _import_result_fragment(
         )
     skipped_html = _skipped_html(skipped, "source")
     empty_skipped_html = _empty_skipped_html(empty_skipped, "source")
+    matches_html = ""
+    if matched_labels:
+        matches_html = (
+            '<div id="csv-match-result">'
+            f'<p>Matched {matched_labels} existing source label{"s" if matched_labels != 1 else ""}. '
+            'Existing text and coding were kept.</p>'
+            '<button class="ace-btn" type="button" hx-post="/api/import/undo-matches" '
+            'hx-target="#csv-match-result" hx-swap="outerHTML" '
+            f'hx-vals="{html.escape(json.dumps({"match_token": removal_token}), quote=True)}">'
+            'Undo label matches</button>'
+            '<p>Undo restores labels only; newly imported sources stay. '
+            'Undo history is available until ACE closes.</p></div>'
+        )
     return (
         '<div class="ace-import-result">'
         '<div class="ace-import-result-top">'
@@ -235,6 +249,7 @@ def _import_result_fragment(
         f"<p>Imported successfully{source_html}</p>"
         f"{skipped_html}"
         f"{empty_skipped_html}"
+        f"{matches_html}"
         f"{_import_done_actions(removal_token=removal_token)}"
         "</div>"
     )
@@ -1484,6 +1499,10 @@ def _build_undo_response(
     source_id = result["source_id"]
     flash_id = result["flash_annotation_id"]
     mode = _request_codebook_mode(request, explicit=codebook_mode)
+    if mode == "audit" and result.get("operation") == "source_labels_match":
+        # Audit excerpts cache source labels across codes. A label-only undo
+        # affects every cached code, so reload the current audit page.
+        return HTMLResponse("", headers={"HX-Refresh": "true"})
 
     # Determine target_index: stay where the user is unless the op was
     # bound to a different source than the one currently visible.

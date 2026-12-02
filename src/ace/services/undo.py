@@ -39,6 +39,7 @@ OpType = Literal[
     "flag_toggle",
     "codebook_import",
     "source_navigation",
+    "source_labels_match",
     # NEW for v7 folder model:
     "code_create_folder",
     "code_move_parent",
@@ -215,6 +216,12 @@ class UndoManager:
             source_id=source_id,
             payload={"coder_id": coder_id, "prev_flagged": bool(prev_flagged)},
         ))
+
+    def record_source_labels_match(self, matches: list[dict], token: str, project: tuple) -> None:
+        self._push(UndoEntry(op="source_labels_match", payload={
+            "matches": [dict(match) for match in matches], "token": token,
+            "project": project,
+        }))
 
     def record_navigation(self, from_source_id: str, to_source_id: str) -> None:
         self._push(UndoEntry(
@@ -851,6 +858,7 @@ def _redo_delete_folder_cascade(conn, entry):
 
 
 _NOTIFICATION_LABELS: dict[OpType, str] = {
+    "source_labels_match": "source label matches",
     "annotation_add": "add code",
     "annotation_delete": "remove code",
     "annotation_merge_add": "merge code",
@@ -877,6 +885,23 @@ def _notification_for(op: OpType, direction: int) -> str:
     return f"{prefix} {_NOTIFICATION_LABELS.get(op, 'action')}"
 
 
+def _replay_source_labels(conn, entry, *, reverse):
+    from ace.services.csv_reconciliation import project_identity, replay_label_matches
+    if project_identity(conn) != entry.payload["project"]:
+        raise ValueError("The project file changed. No source labels were changed.")
+    replay_label_matches(conn, entry.payload["matches"], reverse=reverse)
+    count = len(entry.payload["matches"])
+    return f"matched {count} source label{'s' if count != 1 else ''}", None
+
+
+def _undo_source_labels(conn, entry):
+    return _replay_source_labels(conn, entry, reverse=True)
+
+
+def _redo_source_labels(conn, entry):
+    return _replay_source_labels(conn, entry, reverse=False)
+
+
 # Single registry of (undo, redo) handler pairs, keyed by op type. Adding a
 # new op is one entry here plus one record_* method on UndoManager.
 _HANDLERS: dict[OpType, tuple[Handler, Handler]] = {
@@ -893,6 +918,7 @@ _HANDLERS: dict[OpType, tuple[Handler, Handler]] = {
     "code_reorder":                  (_undo_code_reorder,                _redo_code_reorder),
     "flag_toggle":                   (_undo_flag_toggle,                 _redo_flag_toggle),
     "source_navigation":             (_undo_source_navigation,           _redo_source_navigation),
+    "source_labels_match":           (_undo_source_labels,               _redo_source_labels),
     "codebook_import":               (_undo_codebook_import,             _redo_codebook_import),
     "code_create_folder":            (_undo_create_folder,               _redo_create_folder),
     "code_move_parent":              (_undo_move_parent,                 _redo_move_parent),
