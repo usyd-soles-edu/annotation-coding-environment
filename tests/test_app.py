@@ -19,6 +19,16 @@ from ace.app import (
 )
 
 
+@pytest.fixture(autouse=True)
+def restore_allowed_origins():
+    """Startup tests must not leave their port policy in later browser tests."""
+    import ace.app as app_module
+
+    previous = app_module._ALLOWED_ORIGINS
+    yield
+    app_module._ALLOWED_ORIGINS = previous
+
+
 @pytest.fixture()
 def app():
     return create_app()

@@ -209,13 +209,30 @@ def _clear_tabular_import_stage(request: Request) -> None:
     request.app.state.import_stage_row_count = None
 
 
+def _clear_last_import(request: Request) -> None:
+    request.app.state.last_import_source_ids = None
+    request.app.state.last_import_project_path = None
+    request.app.state.last_import_token = None
+
+
+def _remember_last_import(
+    request: Request, project_path: str, source_ids: list[str], token: str,
+) -> None:
+    request.app.state.last_import_source_ids = list(source_ids)
+    request.app.state.last_import_project_path = project_path
+    request.app.state.last_import_token = token
+
+
+def _clear_project_import_state(request: Request) -> None:
+    _clear_last_import(request)
+    _clear_folder_import_manifests(request)
+    _clear_tabular_import_stage(request)
+
+
 def _clear_project_transient_state(request: Request, project_path: str) -> None:
     request.app.state.coding_context_cache.close()
     request.app.state.undo_managers.pop(project_path, None)
-    request.app.state.last_import_source_ids = None
-    _clear_folder_import_manifests(request)
-
-    _clear_tabular_import_stage(request)
+    _clear_project_import_state(request)
 
 
 from ace.routes.api_support import (
@@ -446,8 +463,7 @@ async def project_open(request: Request, path: str = Form(...)):
     finally:
         conn.close()
 
-    _clear_folder_import_manifests(request)
-    _clear_tabular_import_stage(request)
+    _clear_project_import_state(request)
     request.app.state.coding_context_cache.close()
     request.app.state.project_path = str(file_path)
     if coder_id:
@@ -570,6 +586,10 @@ async def import_commit(
                 except OSError:
                     logger.warning("Could not remove cancelled import file at %s", tmp_path)
 
+    # The done callback and awaiting route may both publish the completion.
+    # Keep one immutable receipt for this batch, including its returned button.
+    removal_token = uuid.uuid4().hex
+
     def publish_completed_import(task: asyncio.Task) -> None:
         try:
             finished = task.result()
@@ -579,7 +599,9 @@ async def import_commit(
             request.app.state.project_path == current_project
             and request.app.state.import_stage_token == stage_token
         ):
-            request.app.state.last_import_source_ids = finished.created_ids
+            _remember_last_import(
+                request, current_project, finished.created_ids, removal_token,
+            )
 
     worker_task = asyncio.create_task(asyncio.to_thread(run_import))
     worker_task.add_done_callback(publish_completed_import)
@@ -611,6 +633,7 @@ async def import_commit(
             source_name,
             skipped=skipped,
             empty_skipped=result.empty_skipped,
+            removal_token=removal_token,
         )
     )
 
@@ -743,15 +766,22 @@ async def import_folder_confirm(
     # button can delete them directly (imports are NOT on the undo stack).
     # Success-only: assigned after the service commits, with exactly the
     # created ids — preview, expiry, rejection, and rollback never touch it.
-    request.app.state.last_import_source_ids = list(result.created_ids)
+    removal_token = uuid.uuid4().hex
+    _remember_last_import(
+        request, request.app.state.project_path, result.created_ids, removal_token,
+    )
 
     return HTMLResponse(
-        _folder_import_completed_fragment(result, Path(manifest.folder).name)
+        _folder_import_completed_fragment(
+            result, Path(manifest.folder).name, removal_token=removal_token,
+        )
     )
 
 
 @router.post("/import/remove-last")
-async def import_remove_last(request: Request):
+async def import_remove_last(
+    request: Request, removal_token: str = Form(default=""),
+):
     """Remove the most recent source import's sources directly.
 
     Imports are not on the undo stack (that risked silent data loss when Z
@@ -763,8 +793,15 @@ async def import_remove_last(request: Request):
     ids = list(getattr(request.app.state, "last_import_source_ids", None) or [])
     if not ids:
         return _oob_status("No import to remove.", "err")
+    project_path = request.app.state.project_path
+    if (
+        not removal_token
+        or removal_token != request.app.state.last_import_token
+        or project_path != request.app.state.last_import_project_path
+    ):
+        return _oob_status("That import is no longer available to remove.", "err")
     try:
-        with _project_db(request) as conn:
+        with _project_db(request, project_path=project_path) as conn:
             placeholders = ",".join("?" * len(ids))
             # Count only live annotations for the user-facing message (what
             # they'd lose); the DELETE below also clears soft-deleted rows.
@@ -781,7 +818,7 @@ async def import_remove_last(request: Request):
             conn.execute(f"DELETE FROM source_content WHERE source_id IN ({placeholders})", ids)
             conn.execute(f"DELETE FROM source WHERE id IN ({placeholders})", ids)
             conn.commit()
-        request.app.state.last_import_source_ids = None
+        _clear_last_import(request)
         msg = "Removed the last import."
         if n_ann:
             msg += f" · {n_ann} annotation{'s' if n_ann != 1 else ''} also removed."

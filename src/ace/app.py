@@ -308,6 +308,9 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _DATA_DIR.mkdir(exist_ok=True)
     app.state.db = None
     app.state.project_path = None
+    app.state.last_import_source_ids = None
+    app.state.last_import_project_path = None
+    app.state.last_import_token = None
     app.state.undo_managers = {}
     app.state.folder_import_manifests = FolderImportManifestStore(
         FOLDER_IMPORT_MANIFEST_TTL_SECONDS

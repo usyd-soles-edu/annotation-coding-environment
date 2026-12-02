@@ -576,10 +576,13 @@ def test_import_progress_and_cancel_keep_project_unchanged(client_with_project, 
         conn.close()
 
 
+@pytest.mark.parametrize("open_method", ["post", "get"])
+@pytest.mark.parametrize("return_to_original", [False, True])
 def test_completed_import_does_not_publish_metadata_after_project_switch(
-    client_with_project, monkeypatch
+    client_with_project, monkeypatch, open_method, return_to_original
 ):
     client, tmp_path = client_with_project
+    original_project = client.app.state.project_path
     other_project = tmp_path / "other.ace"
     create_project(str(other_project), "Other").close()
     csv_path = tmp_path / "switch.csv"
@@ -610,9 +613,19 @@ def test_completed_import_does_not_publish_metadata_after_project_switch(
     thread.start()
     try:
         assert committed.wait(timeout=5)
-        switched = client.post("/api/project/open", data={"path": str(other_project)})
+        if open_method == "post":
+            switched = client.post("/api/project/open", data={"path": str(other_project)})
+        else:
+            switched = client.get("/code", params={"open": str(other_project)})
         assert switched.status_code == 200
         assert client.app.state.project_path == str(other_project)
+        if return_to_original:
+            if open_method == "post":
+                returned = client.post("/api/project/open", data={"path": original_project})
+            else:
+                returned = client.get("/code", params={"open": original_project})
+            assert returned.status_code == 200
+            assert client.app.state.project_path == original_project
     finally:
         release.set()
         thread.join(timeout=10)
@@ -620,6 +633,8 @@ def test_completed_import_does_not_publish_metadata_after_project_switch(
     assert not thread.is_alive()
     assert "1 source" in outcome["response"].text
     assert getattr(client.app.state, "last_import_source_ids", None) is None
+    assert client.app.state.last_import_token is None
+    assert client.app.state.last_import_project_path is None
     conn = open_project(str(other_project))
     try:
         assert list_sources(conn) == []
@@ -1534,8 +1549,10 @@ def test_import_remove_last_deletes_stored_sources(client_with_project):
         conn.close()
 
     app.state.last_import_source_ids = ["s1", "s2"]
+    app.state.last_import_project_path = app.state.project_path
+    app.state.last_import_token = "test-import"
 
-    resp = client.post("/api/import/remove-last")
+    resp = client.post("/api/import/remove-last", data={"removal_token": "test-import"})
     assert resp.status_code == 200
     assert "Removed the last import." in resp.text
     assert resp.headers.get("HX-Refresh") == "true"
@@ -1593,8 +1610,10 @@ def test_import_remove_last_reports_annotations_also_removed(client_with_project
         conn.close()
 
     app.state.last_import_source_ids = ["s1"]
+    app.state.last_import_project_path = app.state.project_path
+    app.state.last_import_token = "test-import"
 
-    resp = client.post("/api/import/remove-last")
+    resp = client.post("/api/import/remove-last", data={"removal_token": "test-import"})
     assert resp.status_code == 200
     assert "1 annotation also removed." in resp.text
     assert resp.headers.get("HX-Refresh") == "true"

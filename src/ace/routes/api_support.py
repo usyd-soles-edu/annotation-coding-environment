@@ -157,7 +157,7 @@ def check_native_picker_runtime() -> None:
         root.destroy()
 
 
-def _import_done_actions(*, include_back: bool = False) -> str:
+def _import_done_actions(*, include_back: bool = False, removal_token: str = "") -> str:
     import_more = (
         '<button class="ace-wizard-link ace-wizard-link--inline" type="button" '
         'onclick="showStep(\'step-choose\')">Import more data</button>'
@@ -165,6 +165,7 @@ def _import_done_actions(*, include_back: bool = False) -> str:
     remove_last = (
         '<button class="ace-wizard-link ace-wizard-link--inline" type="button" '
         'hx-post="/api/import/remove-last" hx-swap="none" '
+        f'hx-vals="{html.escape(json.dumps({"removal_token": removal_token}), quote=True)}" '
         'hx-confirm="Remove the most recent import? This can’t be undone — any coding on those sources is deleted." '
         'title="Remove the most recent import">Remove last import</button>'
     )
@@ -215,6 +216,7 @@ def _import_result_fragment(
     *,
     skipped: int = 0,
     empty_skipped: int = 0,
+    removal_token: str = "",
 ) -> str:
     source_html = ""
     if source_label:
@@ -233,7 +235,7 @@ def _import_result_fragment(
         f"<p>Imported successfully{source_html}</p>"
         f"{skipped_html}"
         f"{empty_skipped_html}"
-        f"{_import_done_actions()}"
+        f"{_import_done_actions(removal_token=removal_token)}"
         "</div>"
     )
 
@@ -440,7 +442,9 @@ def _folder_duplicate_skipped_html(n: int) -> str:
     )
 
 
-def _folder_import_completed_fragment(result, folder_name: str) -> str:
+def _folder_import_completed_fragment(
+    result, folder_name: str, *, removal_token: str = "",
+) -> str:
     """Render the successful, completed state for a confirmed folder manifest."""
     source_unit = "source" if result.created == 1 else "sources"
     skipped = _folder_duplicate_skipped_html(result.duplicate_skipped)
@@ -451,7 +455,8 @@ def _folder_import_completed_fragment(result, folder_name: str) -> str:
         '<h1 class="ace-wizard-title" tabindex="-1">Import complete</h1>'
         f'<p class="ace-folder-import-complete-summary">Added {result.created} {source_unit} '
         f'to your project from <span>{html.escape(folder_name)}</span>.</p>'
-        f"{skipped}{empty_skipped}{_import_done_actions(include_back=True)}"
+        f"{skipped}{empty_skipped}"
+        f"{_import_done_actions(include_back=True, removal_token=removal_token)}"
         "</div>"
     )
 
