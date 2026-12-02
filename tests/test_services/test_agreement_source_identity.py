@@ -26,6 +26,21 @@ from ace.routes.api_agreement import agreement_export_raw
 from ace.services.agreement_computer import compute_agreement
 from ace.services.agreement_loader import AgreementLoader
 
+
+async def _download_body(response):
+    chunks = []
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    await response({"type": "http", "method": "GET", "headers": [], "http_version": "1.1"}, receive, send)
+    return b"".join(chunks)
+
+
 # Two respondents with identical answers: the core #125 fixture.
 TEXT = "This is a synthetic respondent answer, deliberately repeated for identity testing. " * 3
 
@@ -249,7 +264,7 @@ def test_raw_export_attributes_each_coder_to_their_own_source(tmp_path):
     response = asyncio.run(agreement_export_raw(request))
     assert response.status_code == 200
 
-    rows = list(csv.DictReader(io.StringIO(response.body.decode())))
+    rows = list(csv.DictReader(io.StringIO(asyncio.run(_download_body(response)).decode())))
     coder_id = {c.label: c.id for c in ds.coders}
     assert Counter((r["source_id"], r["coder_id"]) for r in rows) == Counter({
         ("R1", coder_id["Alice"]): 1,
@@ -374,7 +389,7 @@ def test_raw_export_distinguishes_duplicate_display_labels(tmp_path):
     response = asyncio.run(agreement_export_raw(request))
     assert response.status_code == 200
 
-    rows = list(csv.DictReader(io.StringIO(response.body.decode())))
+    rows = list(csv.DictReader(io.StringIO(asyncio.run(_download_body(response)).decode())))
     keys = {r["source_key"] for r in rows}
     assert keys == {s.source_key for s in ds.sources}
     assert len(keys) == 2  # two identities despite one shared label

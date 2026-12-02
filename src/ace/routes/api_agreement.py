@@ -29,6 +29,7 @@ from ace.routes.api_support import (
     _render_agreement_preview,
     _run_agreement,
     _run_agreement_preview,
+    _temporary_csv_download,
 )
 
 
@@ -207,55 +208,52 @@ async def agreement_export_results(request: Request):
 async def agreement_export_raw(request: Request):
     """Export raw annotation data as long-form CSV for reproducibility in R/Python."""
     import csv
-    import io
     from datetime import date
 
     loader, dataset, _result = _agreement_snapshot(request.app.state)
     if loader is None or loader.file_count < 2 or dataset is None:
         return _expired_agreement_export_response()
 
-    output = io.StringIO()
     coder_labels = ", ".join(c.label for c in dataset.coders)
     export_date = date.today().isoformat()
     n_sources = len(dataset.sources)
     n_codes = len(dataset.codes)
 
-    writer = csv.writer(output)
-    writer.writerow([
-        "export_date",
-        "coders",
-        "n_sources",
-        "n_codes",
-        "source_id",
-        "start_offset",
-        "end_offset",
-        "coder_id",
-        "code_name",
-        "source_key",
-    ])
+    def write_raw_csv(output_path):
+        with output_path.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow([
+                "export_date",
+                "coders",
+                "n_sources",
+                "n_codes",
+                "source_id",
+                "start_offset",
+                "end_offset",
+                "coder_id",
+                "code_name",
+                "source_key",
+            ])
 
-    source_lookup = {s.source_key: s.display_id for s in dataset.sources}
+            source_lookup = {s.source_key: s.display_id for s in dataset.sources}
 
-    for ann in sorted(dataset.annotations, key=lambda a: (a.source_key, a.start_offset, a.coder_id)):
-        source_id = source_lookup[ann.source_key]
-        writer.writerow([
-            export_date,
-            coder_labels,
-            n_sources,
-            n_codes,
-            source_id,
-            ann.start_offset,
-            ann.end_offset,
-            ann.coder_id,
-            ann.code_name,
-            ann.source_key,
-        ])
+            for ann in sorted(dataset.annotations, key=lambda a: (a.source_key, a.start_offset, a.coder_id)):
+                source_id = source_lookup[ann.source_key]
+                writer.writerow([
+                    export_date,
+                    coder_labels,
+                    n_sources,
+                    n_codes,
+                    source_id,
+                    ann.start_offset,
+                    ann.end_offset,
+                    ann.coder_id,
+                    ann.code_name,
+                    ann.source_key,
+                ])
+        return "agreement_raw_data.csv"
 
-    return Response(
-        content=output.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="agreement_raw_data.csv"'},
-    )
+    return await _temporary_csv_download(write_raw_csv)
 
 
 @router.get("/agreement/export/references")
