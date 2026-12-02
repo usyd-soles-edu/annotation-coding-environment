@@ -29,7 +29,7 @@ from ace.models.source import (
     list_sources,
 )
 from ace.models.source_note import get_note, source_ids_with_notes
-from ace.routes.api_project_import import _clear_folder_import_manifests
+from ace.routes.api_project_import import _clear_project_import_state
 from ace.services.coding_context_cache import CodingContextCache
 from ace.services.shared_recent_project import remember_recent_project
 from ace.services.shared_preferences import preferences_for_request
@@ -351,7 +351,7 @@ async def coding_page(
         # A preview made for the previous project must not survive the switch:
         # confirmation imports into the current database, so drop the store
         # before the newly opened project is published.
-        _clear_folder_import_manifests(request)
+        _clear_project_import_state(request)
         request.app.state.coding_context_cache.close()
         request.app.state.project_path = str(open_path)
         if coders:
