@@ -315,7 +315,7 @@ def get_code_view_data(
 ) -> dict | None:
     """Return everything the /code/{id}/view page needs in one pass.
 
-    Computes per-source text length via SQL LENGTH(); no stored column.
+    Computes each relevant source's text length once via SQL LENGTH().
     Returns None if the code doesn't exist in the codebook.
     """
     code_row = conn.execute(
@@ -336,8 +336,19 @@ def get_code_view_data(
         ).fetchall()
     ]
 
+    # GROUP BY keeps LENGTH at one evaluation per relevant source instead of
+    # letting SQLite flatten the expression into the per-annotation join.
     rows = conn.execute(
         """
+        WITH source_lengths AS (
+            SELECT sc.source_id, LENGTH(sc.content_text) AS source_length
+            FROM source_content sc
+            WHERE sc.source_id IN (
+                SELECT source_id FROM annotation
+                WHERE code_id = ? AND coder_id = ? AND deleted_at IS NULL
+            )
+            GROUP BY sc.source_id
+        )
         SELECT a.id           AS ann_id,
                a.start_offset AS start_offset,
                a.end_offset   AS end_offset,
@@ -345,16 +356,16 @@ def get_code_view_data(
                s.id           AS source_id,
                s.display_id   AS display_id,
                s.sort_order   AS sort_order,
-               LENGTH(sc.content_text) AS source_length
+               sl.source_length AS source_length
         FROM annotation a
         JOIN source s         ON a.source_id = s.id
-        JOIN source_content sc ON sc.source_id = s.id
+        JOIN source_lengths sl ON sl.source_id = s.id
         WHERE a.code_id = ?
           AND a.coder_id = ?
           AND a.deleted_at IS NULL
         ORDER BY s.sort_order, a.start_offset
         """,
-        (code_id, coder_id),
+        (code_id, coder_id, code_id, coder_id),
     ).fetchall()
 
     groups: OrderedDict = OrderedDict()
