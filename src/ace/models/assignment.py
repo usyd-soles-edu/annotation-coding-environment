@@ -65,3 +65,28 @@ def get_assignments_for_coder(
         "WHERE a.coder_id = ? ORDER BY s.sort_order",
         (coder_id,),
     ).fetchall()
+
+
+def has_assignment(conn: sqlite3.Connection, source_id: str, coder_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM assignment a JOIN source s ON a.source_id = s.id "
+        "WHERE a.source_id = ? AND a.coder_id = ?",
+        (source_id, coder_id),
+    ).fetchone() is not None
+
+
+def get_source_id_at_index(
+    conn: sqlite3.Connection, coder_id: str, index: int,
+) -> str | None:
+    """Read one position in the same current order as the full assignment list."""
+    # SQLite binds signed 64-bit integers; out-of-range positions cannot refer
+    # to a row and must retain the old lookup's missing-source response.
+    if index < 0 or index > 2**63 - 1:
+        return None
+    row = conn.execute(
+        "SELECT a.source_id FROM assignment a "
+        "JOIN source s ON a.source_id = s.id "
+        "WHERE a.coder_id = ? ORDER BY s.sort_order LIMIT 1 OFFSET ?",
+        (coder_id, index),
+    ).fetchone()
+    return row["source_id"] if row is not None else None

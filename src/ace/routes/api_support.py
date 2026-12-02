@@ -1366,12 +1366,9 @@ def _annotation_only_response(
 
 def _resolve_source_id(conn, coder_id: str, current_index: int) -> str | None:
     """Get the source_id for the given assignment index."""
-    from ace.models.assignment import get_assignments_for_coder
+    from ace.models.assignment import get_source_id_at_index
 
-    assignments = get_assignments_for_coder(conn, coder_id)
-    if not assignments or current_index < 0 or current_index >= len(assignments):
-        return None
-    return assignments[current_index]["source_id"]
+    return get_source_id_at_index(conn, coder_id, current_index)
 
 
 def _audit_undo_codebook_mutation_kwargs(

@@ -1,5 +1,9 @@
 """Tests for the assignment model."""
 
+import sqlite3
+
+import pytest
+
 from ace.db.connection import create_project
 from ace.models.assignment import (
     add_assignment,
@@ -8,6 +12,62 @@ from ace.models.assignment import (
 )
 from ace.models.project import list_coders
 from ace.models.source import add_source
+
+
+@pytest.mark.parametrize("count", [100, 400])
+def test_source_index_lookup_materialises_only_the_requested_assignment(tmp_db, count):
+    from ace.models.assignment import ensure_assignments
+    from ace.routes.api_support import _resolve_source_id
+
+    conn = create_project(tmp_db, "Lookup")
+    coder = list_coders(conn)[0]["id"]
+    sources = [add_source(conn, f"S{i}", "Text.", "row") for i in range(count)]
+    ensure_assignments(conn, coder)
+    returned = []
+
+    def rows(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        returned.append(row)
+        return row
+
+    conn.row_factory = rows
+    try:
+        assert _resolve_source_id(conn, coder, count - 1) == sources[-1]
+        assert len(returned) <= 1
+        assert _resolve_source_id(conn, coder, -1) is None
+        assert _resolve_source_id(conn, coder, count) is None
+        assert _resolve_source_id(conn, coder, 10**100) is None
+        assert _resolve_source_id(conn, "missing-coder", 0) is None
+    finally:
+        conn.close()
+
+
+def test_source_index_lookup_matches_full_order_and_external_changes(tmp_db):
+    from ace.db.connection import open_project
+    from ace.routes.api_support import _resolve_source_id
+
+    conn = create_project(tmp_db, "Lookup ordering")
+    coder = list_coders(conn)[0]["id"]
+    sources = [add_source(conn, f"S{i}", "Text.", "row") for i in range(5)]
+    for source in reversed(sources):
+        add_assignment(conn, source, coder)
+    try:
+        def check_order():
+            expected = [r["source_id"] for r in get_assignments_for_coder(conn, coder)]
+            assert [_resolve_source_id(conn, coder, i) for i in range(len(expected))] == expected
+            assert _resolve_source_id(conn, coder, len(expected)) is None
+
+        check_order()
+        other = open_project(tmp_db)
+        try:
+            other.execute("UPDATE source SET sort_order = 1 WHERE id != ?", (sources[-1],))
+            other.execute("DELETE FROM assignment WHERE source_id = ?", (sources[1],))
+            other.commit()
+            check_order()  # Includes tied sort orders and an assignment removed by another window.
+        finally:
+            other.close()
+    finally:
+        conn.close()
 
 
 def _setup(conn):

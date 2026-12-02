@@ -51,6 +51,55 @@ def test_put_note_creates_and_get_returns_it(client_with_sources):
     assert got.json() == {"note_text": "Hello"}
 
 
+def test_note_save_uses_a_single_assignment_and_rechecks_ownership(client_with_sources, monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+    from ace.db.connection import open_project
+    from ace.routes import api_coding
+
+    client, coder, source, _, project = client_with_sources
+    assignment_rows = []
+
+    @contextmanager
+    def observed_db(request):
+        conn = open_project(project)
+
+        def rows(cursor, values):
+            row = sqlite3.Row(cursor, values)
+            if "source_id" in row.keys():
+                assignment_rows.append(row)
+            return row
+
+        conn.row_factory = rows
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(api_coding, "_project_db", observed_db)
+    assert client.put(f"/api/source-note/{source}", data={"note_text": "Keep"}).json()["ok"]
+    assert len(assignment_rows) <= 1
+    with sqlite3.connect(project) as other:
+        other.execute("DELETE FROM assignment WHERE source_id = ? AND coder_id = ?", (source, coder))
+    assert client.put(f"/api/source-note/{source}", data={"note_text": "Overwrite"}).status_code == 404
+    assert client.get(f"/api/source-note/{source}").json()["note_text"] == "Keep"
+    assert client.put("/api/source-note/unknown", data={"note_text": "Bad"}).status_code == 404
+
+
+def test_note_save_rejects_a_source_assigned_only_to_another_coder(client_with_sources):
+    from ace.db.connection import open_project
+    from ace.models.project import add_coder
+
+    client, _, source, _, project = client_with_sources
+    conn = open_project(project)
+    try:
+        other = add_coder(conn, "Other coder")
+    finally:
+        conn.close()
+    client.app.state.coder_id = other
+    assert client.put(f"/api/source-note/{source}", data={"note_text": "Wrong coder"}).status_code == 404
+
+
 def test_put_note_updates_existing(client_with_sources):
     client, _, s1, _, _ = client_with_sources
     client.put(f"/api/source-note/{s1}", data={"note_text": "v1"})
