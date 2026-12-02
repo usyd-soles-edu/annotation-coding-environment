@@ -38,6 +38,11 @@ logger = logging.getLogger(__name__)
 
 
 _AGREEMENT_STALE = object()
+_AGREEMENT_STATE_LOCK = threading.Lock()
+
+
+class _AgreementCancelled(Exception):
+    """A comparison was replaced while its worker was running."""
 
 
 class _TemporaryCsvResponse(FileResponse):
@@ -1994,16 +1999,35 @@ def _agreement_generation(state) -> int:
 
 def _clear_agreement_cache(state) -> int:
     """Drop cached agreement data so exports cannot serve stale results."""
-    state.agreement_generation = _agreement_generation(state) + 1
-    state.agreement_loader = None
-    state.agreement_dataset = None
-    state.agreement_result = None
-    state.agreement_progress = _agreement_progress(0, "")
-    return state.agreement_generation
+    with _AGREEMENT_STATE_LOCK:
+        state.agreement_generation = _agreement_generation(state) + 1
+        state.agreement_loader = None
+        state.agreement_dataset = None
+        state.agreement_result = None
+        state.agreement_progress = _agreement_progress(0, "")
+        return state.agreement_generation
 
 
 def _agreement_is_current(state, generation: int) -> bool:
-    return _agreement_generation(state) == generation
+    with _AGREEMENT_STATE_LOCK:
+        return _agreement_generation(state) == generation
+
+
+def _publish_agreement(state, generation: int, **values) -> None:
+    """Publish only to the owning generation, atomically with replacement."""
+    with _AGREEMENT_STATE_LOCK:
+        if _agreement_generation(state) != generation:
+            raise _AgreementCancelled
+        for key, value in values.items():
+            setattr(state, key, value)
+
+
+def _agreement_snapshot(state):
+    """Capture one completed comparison before an export yields to a worker."""
+    with _AGREEMENT_STATE_LOCK:
+        return tuple(getattr(state, name, None) for name in (
+            "agreement_loader", "agreement_dataset", "agreement_result",
+        ))
 
 
 def _parse_agreement_paths(paths: str | None) -> tuple[list[str] | None, str | None]:
@@ -2125,24 +2149,30 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
     from ace.services.agreement_loader import AgreementLoader
     from ace.services.agreement_computer import compute_agreement
 
-    def _fail(message):
+    def check_cancelled():
         if not _agreement_is_current(state, generation):
+            raise _AgreementCancelled
+
+    def _fail(message):
+        try:
+            _publish_agreement(state, generation,
+                               agreement_progress=_agreement_progress(0, "", error=message))
+        except _AgreementCancelled:
             return _AGREEMENT_STALE
-        state.agreement_progress = _agreement_progress(0, "", error=message)
         return None
 
     try:
+        check_cancelled()
         loader = AgreementLoader()
         for p in path_list:
+            check_cancelled()
             result = loader.add_file(p)
+            check_cancelled()
             if result.get("error"):
                 return _fail(f"Error loading {Path(p).name}: {result['error']}")
 
-        if not _agreement_is_current(state, generation):
-            return _AGREEMENT_STALE
-
-        state.agreement_loader = loader
-        state.agreement_progress = _agreement_progress(5, "Building dataset")
+        _publish_agreement(state, generation,
+                           agreement_progress=_agreement_progress(5, "Building dataset"))
 
         try:
             dataset = loader.build_dataset()
@@ -2151,6 +2181,7 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
                 "Cannot compute agreement. Check that the files have shared sources and codes."
             )
 
+        check_cancelled()
         if not dataset.sources:
             return _fail("No shared sources found across the selected files.")
 
@@ -2160,19 +2191,23 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
             # Scale the per-source callback (0..total) into 10..99 so the bar
             # doesn't leap to 100% before the (cheap) rendering step.
             pct = 10 + int(done * 89 / total)
-            if _agreement_is_current(state, generation):
-                state.agreement_progress = _agreement_progress(min(99, pct), stage)
+            _publish_agreement(state, generation,
+                               agreement_progress=_agreement_progress(min(99, pct), stage))
 
-        result = compute_agreement(dataset, progress_callback=cb)
+        result = compute_agreement(dataset, progress_callback=cb, cancel_check=check_cancelled)
 
+        check_cancelled()
+        html_out = _render_agreement_results(result, dataset, loader, jinja_env)
+        _publish_agreement(
+            state, generation, agreement_loader=loader, agreement_dataset=dataset,
+            agreement_result=result,
+            agreement_progress=_agreement_progress(100, "Rendering results", done=True),
+        )
+        return html_out
+    except _AgreementCancelled:
+        return _AGREEMENT_STALE
+    except Exception:
         if not _agreement_is_current(state, generation):
             return _AGREEMENT_STALE
-
-        state.agreement_dataset = dataset
-        state.agreement_result = result
-        state.agreement_progress = _agreement_progress(100, "Rendering results", done=True)
-
-        return _render_agreement_results(result, dataset, loader, jinja_env)
-    except Exception:
         logger.exception("agreement compute failed")
         return _fail("Agreement could not be computed.")
