@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-### Fixes
-
-- **Audit codebook menu** — keep unsaved code details when viewing the current code, and ask before discarding them when opening another code.
-
 ## 1.8.0
 
 ### Changes
@@ -15,11 +11,14 @@
 - **Source navigation** — move between coding sources in place without reloading the page or resending an unchanged source map on every move; reuse sentence boundaries when revisiting long sources.
 - **Spreadsheet imports** — show rows scanned while preparing the preview and processed-row progress during import; allow cancelling either step before adding sources from that batch.
 - **Audit review** — print the currently shown excerpts, including active source and text filters, without the editing controls.
-- **Development checks** — run fast Python, browser-engine, and Rust launcher tests on pull requests.
 - **Packaged checks** — smoke-test shipped macOS and Windows launchers, servers, and native file-picker dependencies before publishing builds; verify that servers from the previous and new Windows installers can run alongside each other.
 
 ### Fixes
 
+- **Project creation** — preserve the successful project when two attempts try to create the same file.
+- **Import removal** — prevent an old “Remove last import” button from deleting data in another project or a newer import.
+- **Audit codebook menu** — keep unsaved code details when viewing the current code, and ask before discarding them when opening another code.
+- **Dependencies** — update AnyIO to 4.14.2 to address reported security vulnerabilities.
 - **Source imports** — keep CSV labels and coding text exactly as supplied, reject duplicate column headings and extra values, and make sources from later imports immediately codable.
 - **Large spreadsheet imports** — stream rows with bounded previews, keep preview loading responsive, and reject previews whose source file has changed.
 - **Agreement files** — preserve source identity across project copies and open read-only project paths containing URI characters or Windows network shares correctly.
