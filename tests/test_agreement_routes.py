@@ -233,6 +233,40 @@ def test_agreement_clear_invalidates_in_flight_compute_worker(
     _assert_expired_export_page(client.get("/api/agreement/export/raw"))
 
 
+def test_completed_inputs_are_collectable_and_exports_unchanged(client_with_agreement_files, monkeypatch):
+    import gc
+    import weakref
+    from ace.services.agreement_loader import AgreementLoader
+
+    client, paths = client_with_agreement_files
+    # Capture the previous retention policy as an output reference, then run
+    # the real cleanup and verify only metadata and the matched dataset remain.
+    with monkeypatch.context() as patch:
+        patch.setattr(AgreementLoader, "release_extracted_data", lambda self: None, raising=False)
+        assert client.post("/api/agreement/compute", data={"paths": json.dumps(paths)}).status_code == 200
+        expected = [client.get(f"/api/agreement/export/{kind}").content for kind in ("raw", "results")]
+
+    class ExtractedInput(dict):
+        pass
+
+    references = []
+    original = AgreementLoader._extract_file_data
+
+    def extract(*args):
+        data = ExtractedInput(original(*args))
+        references.append(weakref.ref(data))
+        return data
+
+    monkeypatch.setattr(AgreementLoader, "_extract_file_data", extract)
+    assert client.post("/api/agreement/compute", data={"paths": json.dumps(paths)}).status_code == 200
+    gc.collect()
+    assert len(references) == 2 and all(ref() is None for ref in references)
+    loader = client.app.state.agreement_loader
+    assert loader.file_count == 2
+    assert [f["filename"] for f in loader._files] == [Path(p).name for p in paths]
+    assert [client.get(f"/api/agreement/export/{kind}").content for kind in ("raw", "results")] == expected
+
+
 def test_agreement_preview_uses_form_paths_contract(client_with_agreement_files):
     client, paths = client_with_agreement_files
 
