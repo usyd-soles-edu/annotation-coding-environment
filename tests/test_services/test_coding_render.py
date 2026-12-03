@@ -1,6 +1,53 @@
 """Tests for sentence-based text rendering (no highlight markup)."""
 
+import random
+import re
+
+import pytest
+
 from ace.services.coding_render import render_sentence_text
+
+
+def test_coded_states_match_overlap_reference_for_varied_ranges():
+    rng = random.Random(342)
+    for _ in range(100):
+        units = [
+            {"text": "é 🐍 < &", "type": rng.choice(["prose", "list", "heading"]),
+             "start_offset": start, "end_offset": start + rng.randrange(1, 20)}
+            for start in (rng.randrange(200) for _ in range(30))
+        ]
+        annotations = [
+            {"start_offset": start, "end_offset": start + rng.randrange(1, 50)}
+            for start in (rng.randrange(250) for _ in range(rng.randrange(50)))
+        ]
+        rendered = render_sentence_text(units, annotations, {})
+        classes = re.findall(r'<span id="s-\d+" class="([^"]+)"', rendered)
+        expected = [any(a["start_offset"] < u["end_offset"] and
+                        a["end_offset"] > u["start_offset"] for a in annotations)
+                    for u in units]
+        assert ["ace-sentence--coded" in c.split() for c in classes] == expected
+        assert rendered.count("é 🐍 &lt; &amp;") == len(units)
+
+
+@pytest.mark.parametrize("size", [100, 400])
+def test_render_reads_annotation_bounds_once_not_per_sentence(size):
+    reads = 0
+
+    class CountedAnnotation(dict):
+        def __getitem__(self, key):
+            nonlocal reads
+            reads += 1
+            return super().__getitem__(key)
+
+    units = [{"text": "Text.", "type": "prose", "start_offset": i * 10,
+              "end_offset": i * 10 + 5} for i in range(size)]
+    # Annotations beyond these sentences force the old nested scan to visit
+    # every annotation, rather than finding an early match.
+    annotations = [CountedAnnotation(start_offset=(size + i) * 10,
+                                     end_offset=(size + i) * 10 + 5)
+                   for i in range(size)]
+    assert "ace-sentence--coded" not in render_sentence_text(units, annotations, {})
+    assert reads <= 4 * size
 
 
 def test_empty_units():
