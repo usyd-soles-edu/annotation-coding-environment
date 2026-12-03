@@ -541,6 +541,43 @@ def test_get_code_view_data_returns_none_for_unknown_code():
     assert get_code_view_data(conn, "does-not-exist", "coder-1") is None
 
 
+@pytest.mark.parametrize("count", [10, 40])
+def test_code_view_measures_each_relevant_source_once(count):
+    conn = _fresh_conn()
+    coder = add_coder(conn, "Primary")
+    other_coder = add_coder(conn, "Other")
+    code = add_code(conn, "Selected", "#123456")
+    other_code = add_code(conn, "Other", "#654321")
+    texts = ["é 🐍 " * 100, "Other. " * 100 + "\0trailing text"]
+    for index, text in enumerate(texts):
+        source = add_source(conn, f"S{index}", text, "row")
+        for start in range(count):
+            add_annotation(conn, source, coder, code, start, start + 1, text[start])
+    for reason in ("unused", "other code", "other coder", "deleted"):
+        source = add_source(conn, reason, reason * 100, "row")
+        if reason != "unused":
+            annotation = add_annotation(
+                conn, source, other_coder if reason == "other coder" else coder,
+                other_code if reason == "other code" else code, 0, 1, reason[0],
+            )
+            if reason == "deleted":
+                delete_annotation(conn, annotation)
+    expected = get_code_view_data(conn, code, coder)
+    measured = []
+
+    def counted_length(text):
+        measured.append(text)
+        # Match SQLite's Unicode character count and embedded-NUL semantics.
+        return len(text.split("\0", 1)[0])
+
+    conn.create_function("length", 1, counted_length)
+    try:
+        assert get_code_view_data(conn, code, coder) == expected
+        assert sorted(measured) == sorted(texts)
+    finally:
+        conn.close()
+
+
 def test_get_code_view_data_shape_and_stats():
     conn = _fresh_conn()
 
