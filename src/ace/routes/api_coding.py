@@ -384,15 +384,13 @@ async def put_source_note(
     interfere with the SVG highlight overlay. The JS caller updates the
     pill state client-side.
     """
-    from ace.models.assignment import get_assignments_for_coder
+    from ace.models.assignment import has_assignment
     from ace.models.source_note import get_note, upsert_note
 
     coder_id = _require_coder(request)
 
     with _project_db(request) as conn:
-        assignments = get_assignments_for_coder(conn, coder_id)
-        found = any(a["source_id"] == source_id for a in assignments)
-        if not found:
+        if not has_assignment(conn, source_id, coder_id):
             return JSONResponse({"ok": False}, status_code=404)
 
         deleted = not note_text.strip() and get_note(conn, source_id, coder_id) is not None
