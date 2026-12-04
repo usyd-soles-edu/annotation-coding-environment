@@ -70,6 +70,30 @@ def test_source_index_lookup_matches_full_order_and_external_changes(tmp_db):
         conn.close()
 
 
+@pytest.mark.parametrize("count", [10, 100])
+def test_source_index_matches_display_order_after_statistics_change(tmp_db, count):
+    from ace.models.assignment import get_source_id_at_index
+
+    conn = create_project(tmp_db, "Tied source order")
+    coder = list_coders(conn)[0]["id"]
+    sources = [add_source(conn, f"S{i}", "Text.", "row") for i in range(count)]
+    conn.execute("UPDATE source SET sort_order = 1")
+    conn.commit()
+    # Assignment insertion order deliberately differs from source order.
+    for source in reversed(sources):
+        add_assignment(conn, source, coder)
+    try:
+        for refresh_statistics in (False, True):
+            if refresh_statistics:
+                conn.execute("ANALYZE")
+            displayed = [row["source_id"] for row in get_assignments_for_coder(conn, coder)]
+            resolved = [get_source_id_at_index(conn, coder, i) for i in range(count)]
+            assert resolved == displayed
+        assert displayed == sources
+    finally:
+        conn.close()
+
+
 def _setup(conn):
     s1 = add_source(conn, "S001", "First source text.", "row")
     coders = list_coders(conn)

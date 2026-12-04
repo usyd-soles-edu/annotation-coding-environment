@@ -66,8 +66,7 @@ def test_note_save_uses_a_single_assignment_and_rechecks_ownership(client_with_s
 
         def rows(cursor, values):
             row = sqlite3.Row(cursor, values)
-            if "source_id" in row.keys():
-                assignment_rows.append(row)
+            assignment_rows.append(row)
             return row
 
         conn.row_factory = rows
@@ -78,7 +77,7 @@ def test_note_save_uses_a_single_assignment_and_rechecks_ownership(client_with_s
 
     monkeypatch.setattr(api_coding, "_project_db", observed_db)
     assert client.put(f"/api/source-note/{source}", data={"note_text": "Keep"}).json()["ok"]
-    assert len(assignment_rows) <= 1
+    assert len(assignment_rows) == 1
     with sqlite3.connect(project) as other:
         other.execute("DELETE FROM assignment WHERE source_id = ? AND coder_id = ?", (source, coder))
     assert client.put(f"/api/source-note/{source}", data={"note_text": "Overwrite"}).status_code == 404

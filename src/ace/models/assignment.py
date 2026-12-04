@@ -62,7 +62,7 @@ def get_assignments_for_coder(
     return conn.execute(
         "SELECT a.*, s.display_id FROM assignment a "
         "JOIN source s ON a.source_id = s.id "
-        "WHERE a.coder_id = ? ORDER BY s.sort_order",
+        "WHERE a.coder_id = ? ORDER BY s.sort_order, s.rowid",
         (coder_id,),
     ).fetchall()
 
@@ -86,7 +86,7 @@ def get_source_id_at_index(
     row = conn.execute(
         "SELECT a.source_id FROM assignment a "
         "JOIN source s ON a.source_id = s.id "
-        "WHERE a.coder_id = ? ORDER BY s.sort_order LIMIT 1 OFFSET ?",
+        "WHERE a.coder_id = ? ORDER BY s.sort_order, s.rowid LIMIT 1 OFFSET ?",
         (coder_id, index),
     ).fetchone()
     return row["source_id"] if row is not None else None
