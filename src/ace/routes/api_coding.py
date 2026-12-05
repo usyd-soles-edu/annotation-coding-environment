@@ -446,7 +446,6 @@ async def annotate_sentence(
         add_annotation, delete_annotation, get_annotations_for_source,
     )
     from ace.models.source import decode_section_heading_spans, get_source_content
-    from ace.services.text_splitter import split_into_units
 
     coder_id = _require_coder(request)
 
@@ -463,7 +462,9 @@ async def annotate_sentence(
         section_heading_spans = decode_section_heading_spans(
             source_text, content_row["section_headings_json"]
         )
-        units = split_into_units(source_text, section_heading_spans)
+        units = request.app.state.coding_context_cache.get_sentence_units(
+            request.app.state.project_path, source_id, source_text, section_heading_spans,
+        )
         if sentence_index < 0 or sentence_index >= len(units):
             return HTMLResponse("", status_code=400)
 
@@ -554,7 +555,6 @@ async def delete_sentence_annotations(
     """
     from ace.models.annotation import delete_annotation
     from ace.models.source import decode_section_heading_spans, get_source_content
-    from ace.services.text_splitter import split_into_units
 
     coder_id = _require_coder(request)
 
@@ -571,7 +571,9 @@ async def delete_sentence_annotations(
         section_heading_spans = decode_section_heading_spans(
             source_text, content_row["section_headings_json"]
         )
-        units = split_into_units(source_text, section_heading_spans)
+        units = request.app.state.coding_context_cache.get_sentence_units(
+            request.app.state.project_path, source_id, source_text, section_heading_spans,
+        )
         if sentence_index < 0 or sentence_index >= len(units):
             return HTMLResponse("", status_code=400)
 
