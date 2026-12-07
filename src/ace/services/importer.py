@@ -26,6 +26,7 @@ class ImportResult:
     duplicate_skipped: int
     empty_skipped: int
     created_ids: list[str]
+    changed_id_created: int = 0
 
     def __iter__(self):
         yield self.created
@@ -71,8 +72,9 @@ def import_csv(
     text retain their original strings; only CSV metadata is coerced to numbers
     (or None for empty cells). Excel retains its native cell value types.
 
-    Rows whose ``display_id`` already exists in the ``source`` table are
-    skipped (the existing text is preserved). Returns
+    CSV rows are skipped only when their ID (ignoring redundant decimal zeros),
+    text, sections and metadata match an existing row. Changed rows are added
+    separately. Excel retains label-only duplicate detection. Returns
     ``(created, skipped, created_ids)`` where ``created_ids`` is the list of
     new source ids (used by the 'Remove last import' button).
     """
@@ -149,7 +151,8 @@ def _import_tabular_rows(
             )
 
     return _insert_candidates(
-        conn, candidates(), on_progress=on_progress, should_cancel=should_cancel
+        conn, candidates(), on_progress=on_progress, should_cancel=should_cancel,
+        compare_csv_rows=path.suffix.lower() == ".csv",
     )
 
 
@@ -764,6 +767,7 @@ def _insert_candidates(
     *,
     on_progress: Callable[[int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    compare_csv_rows: bool = False,
 ) -> ImportResult:
     """Insert one prepared import batch atomically in candidate order."""
     if conn.in_transaction:
@@ -773,19 +777,36 @@ def _insert_candidates(
 
     created_ids: list[str] = []
     duplicate_skipped = 0
+    changed_id_created = 0
     processed = 0
     transaction_started = False
+
+    def check_cancel() -> None:
+        if should_cancel is not None and should_cancel():
+            raise ImportCancelled
+
     try:
         conn.execute("BEGIN IMMEDIATE")
         transaction_started = True
-        existing = _existing_display_ids(conn)
+        if compare_csv_rows:
+            from ace.services.csv_duplicates import CSVRowIndex
+            csv_index = CSVRowIndex(conn, check_cancel)
+            existing = set()
+        else:
+            csv_index = None
+            existing = _existing_display_ids(conn)
         for candidate in candidates:
-            if should_cancel is not None and should_cancel():
-                raise ImportCancelled
+            check_cancel()
             processed += 1
+            identical = changed = False
+            if csv_index is not None and candidate is not None and not candidate.empty:
+                identical, changed = csv_index.classify(
+                    candidate.display_id, candidate.content_text,
+                    candidate.section_heading_spans, candidate.metadata,
+                )
             if candidate is None:
                 empty_skipped += 1
-            elif candidate.display_id in existing:
+            elif identical or (csv_index is None and candidate.display_id in existing):
                 duplicate_skipped += 1
             elif candidate.empty:
                 empty_skipped += 1
@@ -802,7 +823,9 @@ def _insert_candidates(
                         section_heading_spans=candidate.section_heading_spans,
                     )
                 )
-                existing.add(candidate.display_id)
+                if csv_index is None:
+                    existing.add(candidate.display_id)
+                changed_id_created += changed
             if on_progress is not None:
                 on_progress(processed)
         if should_cancel is not None and should_cancel():
@@ -816,7 +839,7 @@ def _insert_candidates(
             conn.rollback()
         raise
     return ImportResult(
-        len(created_ids), duplicate_skipped, empty_skipped, created_ids
+        len(created_ids), duplicate_skipped, empty_skipped, created_ids, changed_id_created
     )
 
 

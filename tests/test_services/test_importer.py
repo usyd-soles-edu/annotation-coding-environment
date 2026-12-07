@@ -385,8 +385,8 @@ def test_import_csv_skips_duplicate_display_ids(tmp_path):
         conn.close()
 
 
-def test_import_csv_skips_only_existing_rows(tmp_path):
-    """A mixed re-import (some new, some existing) returns (new, dup) counts."""
+def test_import_csv_preserves_changed_rows_as_separate_sources(tmp_path):
+    """A reused ID with changed data adds a source without replacing old text."""
     csv_a = tmp_path / "a.csv"
     csv_a.write_text("id,text\nA,first\nB,second\n")
     csv_b = tmp_path / "b.csv"
@@ -400,24 +400,18 @@ def test_import_csv_skips_only_existing_rows(tmp_path):
             conn, csv_b, id_column="id", text_columns=["text"]
         )
 
-        assert (created, skipped) == (1, 1)
-
-        # Existing row's text is preserved (not overwritten by the new file).
-        sources = {s["display_id"]: s for s in list_sources(conn)}
-        assert set(sources) == {"A", "B", "C"}
-        assert get_source_content(conn, sources["B"]["id"])["content_text"] == "second"
-        assert get_source_content(conn, sources["C"]["id"])["content_text"] == "third"
+        assert (created, skipped) == (2, 0)
+        sources = list_sources(conn)
+        assert [s["display_id"] for s in sources] == ["A", "B", "B", "C"]
+        assert [get_source_content(conn, s["id"])["content_text"] for s in sources] == [
+            "first", "second", "second-updated", "third"
+        ]
     finally:
         conn.close()
 
 
-def test_import_csv_skips_intra_file_duplicate_ids(tmp_path):
-    """Two rows sharing the same id in one file import as a single source.
-
-    The second intra-file row is counted as a skip (``existing`` is updated
-    mid-loop, so the duplicate is detected against the just-inserted row) and
-    the first row's text is preserved.
-    """
+def test_import_csv_keeps_distinct_rows_with_the_same_id(tmp_path):
+    """Same-ID rows only count as duplicates if their remaining data matches."""
     csv_path = tmp_path / "intra.csv"
     csv_path.write_text("id,text\nA,first\nA,second\n")
     db_path = tmp_path / "intra.ace"
@@ -428,13 +422,11 @@ def test_import_csv_skips_intra_file_duplicate_ids(tmp_path):
             conn, csv_path, id_column="id", text_columns=["text"]
         )
 
-        assert (created, skipped) == (1, 1)
-
-        # Exactly one source exists, with the first row's text preserved.
+        assert (created, skipped) == (2, 0)
         sources = list_sources(conn)
-        assert len(sources) == 1
-        assert sources[0]["display_id"] == "A"
-        assert get_source_content(conn, sources[0]["id"])["content_text"] == "first"
+        assert len(sources) == 2
+        assert [s["display_id"] for s in sources] == ["A", "A"]
+        assert [get_source_content(conn, s["id"])["content_text"] for s in sources] == ["first", "second"]
     finally:
         conn.close()
 

@@ -634,6 +634,10 @@ async def import_commit(
             skipped=skipped,
             empty_skipped=result.empty_skipped,
             removal_token=removal_token,
+            csv_rows=Path(tmp_path).suffix.lower() == ".csv",
+            changed_id_created=result.changed_id_created,
+            id_column=id_column,
+            text_columns=text_col_list,
         )
     )
 
