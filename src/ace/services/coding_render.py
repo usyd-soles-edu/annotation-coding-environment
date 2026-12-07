@@ -1,6 +1,8 @@
 """Annotation text rendering — shared by coding.py and coding_actions.py."""
 
 import html
+from bisect import bisect_left
+from itertools import accumulate
 
 
 def render_sentence_text(
@@ -17,6 +19,11 @@ def render_sentence_text(
     if not units:
         return ""
 
+    bounds = sorted((a["start_offset"], a["end_offset"]) for a in annotations)
+    starts = [start for start, _ in bounds]
+    # The furthest end before a sentence's end detects any overlap, including
+    # nested annotations, without scanning every annotation for each sentence.
+    furthest_ends = list(accumulate((end for _, end in bounds), max))
     parts: list[str] = []
 
     for i, unit in enumerate(units):
@@ -31,7 +38,8 @@ def render_sentence_text(
             classes.append("ace-sentence--section-heading")
         elif unit["type"] == "list":
             classes.append("ace-sentence--list")
-        if _has_overlap(s, e, annotations):
+        annotation_index = bisect_left(starts, e) - 1
+        if annotation_index >= 0 and furthest_ends[annotation_index] > s:
             classes.append("ace-sentence--coded")
 
         cls = " ".join(classes)
@@ -42,14 +50,6 @@ def render_sentence_text(
         )
 
     return "".join(parts)
-
-
-def _has_overlap(start: int, end: int, annotations: list[dict]) -> bool:
-    """Check if any annotation overlaps [start, end)."""
-    for ann in annotations:
-        if ann["start_offset"] < end and ann["end_offset"] > start:
-            return True
-    return False
 
 
 def _is_para_break(idx: int, units: list[dict]) -> bool:
