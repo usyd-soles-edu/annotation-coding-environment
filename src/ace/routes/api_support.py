@@ -217,6 +217,10 @@ def _import_result_fragment(
     skipped: int = 0,
     empty_skipped: int = 0,
     removal_token: str = "",
+    csv_rows: bool = False,
+    changed_id_created: int = 0,
+    id_column: str = "",
+    text_columns: list[str] | None = None,
 ) -> str:
     source_html = ""
     if source_label:
@@ -225,6 +229,24 @@ def _import_result_fragment(
             f'<span class="ace-import-result-meta">{html.escape(source_label)}</span>'
         )
     skipped_html = _skipped_html(skipped, "source")
+    if csv_rows and skipped:
+        skipped_html = (
+            f'<p class="ace-import-result-skipped">Skipped {skipped} identical '
+            f'response{"s" if skipped != 1 else ""} already present in this project.</p>'
+        )
+    changed_html = ""
+    if changed_id_created:
+        changed_html = (
+            f'<p>Added {changed_id_created} separate response{"s" if changed_id_created != 1 else ""} '
+            'with an ID already in use because their data differs.</p>'
+        )
+    columns_html = ""
+    if id_column and text_columns:
+        columns_html = (
+            '<p class="ace-import-file-meta" data-import-column-summary>'
+            f'ID column: {html.escape(id_column)} · Text columns: '
+            f'{html.escape(", ".join(text_columns))}</p>'
+        )
     empty_skipped_html = _empty_skipped_html(empty_skipped, "source")
     return (
         '<div class="ace-import-result">'
@@ -233,7 +255,9 @@ def _import_result_fragment(
         "</div>"
         f'<div class="ace-import-result-count">{html.escape(count_label)}</div>'
         f"<p>Imported successfully{source_html}</p>"
+        f"{columns_html}"
         f"{skipped_html}"
+        f"{changed_html}"
         f"{empty_skipped_html}"
         f"{_import_done_actions(removal_token=removal_token)}"
         "</div>"
@@ -810,6 +834,8 @@ def _build_import_mapping_fragment(
     <h1 class="ace-wizard-title" tabindex="-1">Choose source labels and coding text</h1>
     <form id="import-form" class="ace-import-mapping" hx-post="/api/import/commit" hx-target="#step-done" hx-swap="innerHTML"
           hx-on::after-request="window.handleImportCommit(event)">
+      <p class="ace-import-file-meta" data-import-file-name>{safe_filename} · {n_rows:,} rows x {n_cols:,} columns</p>
+      <p class="ace-import-file-meta" data-import-column-summary>ID column: {html.escape(str(id_col))} · Text columns: {html.escape(', '.join(text_cols))}</p>
       <input type="hidden" name="stage_token" value="{stage_token}">
       <div id="import-preview-data" data-preview-rows="{preview_data}" hidden></div>
       <div class="ace-import-mapping-grid">
@@ -878,7 +904,6 @@ def _build_import_mapping_fragment(
         <p data-import-progress-text role="status" aria-live="polite">0 of {n_rows:,} rows processed</p>
         <button class="ace-btn" type="button" data-import-cancel>Cancel import</button>
       </div>
-      <p class="ace-import-file-meta">{safe_filename} · {n_rows:,} rows x {n_cols:,} columns</p>
     </form>
     """
 

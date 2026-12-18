@@ -150,11 +150,13 @@
     });
     var step = document.getElementById(id);
     if (!step) return;
-    var title = step.querySelector(".ace-wizard-title, .ace-wizard-count, .ace-folder-preview-title");
+    setImportMessage("", "");
+    var title = step.querySelector(".ace-wizard-title, .ace-wizard-count, .ace-folder-preview-title, .ace-import-result-count");
     if (title) {
       if (!title.hasAttribute("tabindex")) title.setAttribute("tabindex", "-1");
       title.focus();
-      setImportMessage(title.textContent.trim(), "");
+      var live = document.getElementById("ace-live-region");
+      if (live) live.textContent = title.textContent.trim();
     }
   };
 

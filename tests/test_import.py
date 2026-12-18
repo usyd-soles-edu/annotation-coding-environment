@@ -978,10 +978,11 @@ def test_show_step_focuses_and_announces_folder_preview_heading(client_with_proj
 
     assert (
         'step.querySelector(".ace-wizard-title, .ace-wizard-count, '
-        '.ace-folder-preview-title")'
+        '.ace-folder-preview-title, .ace-import-result-count")'
     ) in page.text
     assert "title.focus();" in page.text
-    assert "setImportMessage(title.textContent.trim(), \"\");" in page.text
+    assert 'setImportMessage("", "");' in page.text
+    assert "live.textContent = title.textContent.trim();" in page.text
 
 
 # -------------------------------------------------------------------------
