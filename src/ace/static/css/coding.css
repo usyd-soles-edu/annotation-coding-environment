@@ -19,6 +19,7 @@
   height: 100vh;
   min-width: 1000px;
   overflow: hidden;
+  background: var(--ace-paper);
 }
 
 /* The desktop layout keeps its 1000px floor so the text stays readable.
@@ -85,9 +86,9 @@
   justify-content: space-between;
   height: 32px;
   padding: 0 var(--ace-space-2) 0 var(--ace-space-3);
-  border-bottom: 1px solid var(--ace-border-light);
+  border-bottom: 1px solid var(--ace-line);
   flex-shrink: 0;
-  background: var(--ace-bg);
+  background: var(--ace-surface-rail);
 }
 
 .ace-codebook-tab-warning {
@@ -210,9 +211,9 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
   right: 0;
   width: 232px;
   padding: 10px 12px 11px;
-  border: 1px solid var(--ace-border);
-  border-radius: var(--ace-radius);
-  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid var(--ace-line-card);
+  border-radius: 8px;
+  background: var(--ace-surface);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.10);
   z-index: 120;
 }
@@ -224,21 +225,19 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
 .ace-coding-text-title {
   display: block;
   margin-bottom: 10px;
-  font-family: var(--ace-font-mono);
-  font-size: 10px;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
-  color: rgba(0, 0, 0, 0.58);
+  font-family: var(--ace-font-sans);
+  font-size: var(--ace-font-size-2xs);
+  font-weight: var(--ace-weight-semibold);
+  color: var(--ace-ink-secondary);
 }
 
 .ace-coding-text-subtitle {
   display: block;
   margin: 12px 0 6px;
-  font-family: var(--ace-font-mono);
-  font-size: 10px;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
-  color: rgba(0, 0, 0, 0.58);
+  font-family: var(--ace-font-sans);
+  font-size: var(--ace-font-size-2xs);
+  font-weight: var(--ace-weight-semibold);
+  color: var(--ace-ink-secondary);
 }
 
 .ace-coding-text-options {
@@ -294,30 +293,30 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
 .ace-coding-text-value {
   min-width: 36px;
   font-family: var(--ace-font-mono);
-  font-size: 11px;
-  color: rgba(0, 0, 0, 0.58);
+  font-size: var(--ace-font-size-2xs);
+  color: var(--ace-ink-muted);
   text-align: right;
 }
 
 .ace-coding-width-options {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border: 1px solid var(--ace-border-light);
-  border-radius: var(--ace-radius);
+  border: 1px solid var(--ace-line-card);
+  border-radius: 6px;
   overflow: hidden;
-  background: var(--ace-bg);
+  background: var(--ace-surface);
 }
 
 .ace-coding-width-option {
   min-height: 28px;
   border: 0;
-  border-right: 1px solid var(--ace-border-light);
+  border-right: 1px solid var(--ace-line-card);
   padding: 0;
   background: transparent;
-  color: rgba(0, 0, 0, 0.58);
+  color: var(--ace-ink-muted);
   cursor: pointer;
   font-family: var(--ace-font-mono);
-  font-size: 10px;
+  font-size: var(--ace-font-size-2xs);
   line-height: 1;
   transition: background var(--ace-transition), color var(--ace-transition);
 }
@@ -329,7 +328,7 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
 .ace-coding-width-option:hover,
 .ace-coding-width-option:focus-visible,
 .ace-coding-width-option[aria-pressed="true"] {
-  background: var(--ace-text);
+  background: var(--ace-ink-button);
   color: #fff;
   outline: none;
 }
@@ -337,9 +336,9 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
 .ace-coding-text-note {
   display: block;
   margin-top: 9px;
-  font-size: 11px;
-  line-height: 1.3;
-  color: rgba(0, 0, 0, 0.56);
+  font-size: var(--ace-font-size-2xs);
+  line-height: 1.35;
+  color: var(--ace-ink-muted);
 }
 
 /* ---- Flag row ---- */
@@ -399,8 +398,8 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
   z-index: 10;
   margin: 0 0 var(--ace-space-4);
   padding: 0 var(--ace-space-8);
-  background: var(--ace-bg);
-  border-bottom: 1px solid var(--ace-border-light);
+  background: var(--ace-paper);
+  border-bottom: 1px solid var(--ace-line);
 }
 
 .ace-text-nav {
@@ -412,7 +411,7 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
   display: inline-flex;
   position: relative;
   top: 1px;
-  background: var(--ace-bg);
+  background: var(--ace-paper);
   padding: 0 var(--ace-space-3) var(--ace-space-1);
 }
 
@@ -466,7 +465,8 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-right: 1px solid var(--ace-border);
+  border-right: 1px solid var(--ace-line);
+  background: var(--ace-surface-rail);
   container-type: inline-size;
 }
 
@@ -545,16 +545,15 @@ body[data-ace-other-codebook-tab="1"] .ace-codebook-tab-warning {
 
 .ace-headless-tree-preview-title {
   margin: 0;
-  font-size: 11px;
+  font-size: var(--ace-font-size-2xs);
   font-weight: var(--ace-weight-semibold);
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
+  color: var(--ace-ink-secondary);
 }
 
 .ace-headless-tree-preview-state {
   font-family: var(--ace-font-mono);
-  font-size: 11px;
-  color: var(--ace-text-muted);
+  font-size: var(--ace-font-size-2xs);
+  color: var(--ace-ink-muted);
 }
 
 .ace-headless-tree-preview-state:empty {
@@ -1152,6 +1151,7 @@ body[data-chord-buffer] .ace-ht-chip--chord:not(.ace-chord-match) {
   display: flex;
   overflow: hidden;
   min-height: 0;
+  background: var(--ace-paper);
 }
 
 .ace-source-column {
@@ -1368,9 +1368,9 @@ html[data-ace-note-open="1"] .ace-applied-codes-panel {
 
 .ace-applied-codes-kicker {
   display: block;
+  font-family: var(--ace-font-sans);
   font-weight: var(--ace-weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  color: var(--ace-ink-secondary);
 }
 
 .ace-applied-codes-total {
@@ -1448,9 +1448,7 @@ html[data-ace-note-open="1"] .ace-applied-codes-panel {
 
 .ace-applied-rail-label {
   writing-mode: vertical-rl;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: rgba(0, 0, 0, 0.58);
+  color: var(--ace-ink-muted);
   font-family: var(--ace-font-mono);
   font-size: var(--ace-font-size-2xs);
   font-weight: var(--ace-weight-semibold);
@@ -1860,10 +1858,11 @@ html[data-ace-note-open="1"] .ace-applied-codes-panel {
 /* ---- Dialog base ---- */
 
 dialog {
-  border: 1px solid var(--ace-border);
+  border: 1px solid var(--ace-line-card);
+  border-radius: 8px;
   padding: var(--ace-space-6);
   max-width: 400px;
-  background: var(--ace-bg);
+  background: var(--ace-surface);
   box-shadow: var(--ace-shadow);
 }
 
@@ -1933,9 +1932,9 @@ body[data-platform="other"] .ace-hint-meta::before { content: "Ctrl"; }
      right edge, so a centred dropdown would extend past the sidebar
      boundary and get clipped by .ace-sidebar { overflow:hidden }. */
   right: 0;
-  background: var(--ace-bg);
-  border: 1px solid var(--ace-border);
-  border-radius: var(--ace-radius);
+  background: var(--ace-surface);
+  border: 1px solid var(--ace-line-card);
+  border-radius: 8px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
   min-width: 180px;
   padding: 4px 0;
@@ -2087,11 +2086,10 @@ body[data-platform="other"] .ace-hint-meta::before { content: "Ctrl"; }
 
 .ace-codebook-import-kicker {
   margin: 0;
-  font-family: var(--ace-font-mono);
-  font-size: 11px;
+  font-family: var(--ace-font-sans);
+  font-size: var(--ace-font-size-2xs);
   font-weight: var(--ace-weight-semibold);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--ace-ink-secondary);
 }
 
 .ace-codebook-import-map p {
@@ -2106,11 +2104,10 @@ body[data-platform="other"] .ace-hint-meta::before { content: "Ctrl"; }
 }
 
 .ace-codebook-import-field span {
-  font-family: var(--ace-font-mono);
+  font-family: var(--ace-font-sans);
   font-size: var(--ace-font-size-2xs);
   font-weight: var(--ace-weight-semibold);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--ace-ink-secondary);
 }
 
 .ace-codebook-import-select {
@@ -2210,9 +2207,9 @@ body[data-platform="other"] .ace-hint-meta::before { content: "Ctrl"; }
 
 .ace-codebook-import-line-main b {
   font-family: var(--ace-font-mono);
-  font-size: 11px;
+  font-size: var(--ace-font-size-2xs);
   font-weight: var(--ace-weight-semibold);
-  text-transform: uppercase;
+  color: var(--ace-ink-secondary);
 }
 
 .ace-codebook-import-line-main em,
@@ -2301,10 +2298,9 @@ body[data-platform="other"] .ace-hint-meta::before { content: "Ctrl"; }
 .ace-import-group-label {
   padding: 1px 8px;
   font-size: var(--ace-font-size-2xs);
-  color: var(--ace-text-muted);
-  letter-spacing: 0.3px;
+  font-weight: var(--ace-weight-semibold);
+  color: var(--ace-ink-secondary);
   margin-top: 4px;
-  text-transform: uppercase;
 }
 
 .ace-import-row {
@@ -2435,16 +2431,12 @@ body:has(#note-textarea:focus) .ace-note-drawer {
 .ace-note-source-label {
   font-size: var(--ace-font-size-2xs);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   white-space: nowrap;
 }
 
 .ace-note-mode-indicator {
   font-size: var(--ace-font-size-2xs);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   padding: 1px 6px;
   border-radius: 3px;
   white-space: nowrap;
@@ -2536,8 +2528,8 @@ body:has(#note-textarea:focus) .ace-note-drawer .ace-note-textarea {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  /* Soft wash demarcates the sources zone in place of a horizontal border. */
-  background: #fafafa;
+  border-top: 1px solid var(--ace-line);
+  background: var(--ace-surface-rail);
 }
 html:not([data-ace-grid-collapsed="1"]) .ace-sidebar-grid {
   container: ace-source-map / size;
@@ -2654,10 +2646,8 @@ html[data-ace-grid-collapsed="1"] .ace-sidebar-grid {
   align-items: baseline;
   padding: 0 var(--ace-space-3) 2px;
   font-size: var(--ace-font-size-2xs);
-  color: var(--ace-text-muted);
+  color: var(--ace-ink-muted);
   font-family: var(--ace-font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   flex-shrink: 0;
 }
 .ace-grid-sub-label { font-weight: var(--ace-weight-medium); }
@@ -2888,10 +2878,8 @@ body[data-active-zone="codebook"] .ace-sentence--focused {
   gap: 12px;
   align-items: center;
   font-family: var(--ace-font-mono);
-  font-size: 11px;
-  color: rgba(0, 0, 0, 0.55);
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+  font-size: var(--ace-font-size-2xs);
+  color: var(--ace-ink-muted);
 }
 
 .ace-code-peek-meta strong {
