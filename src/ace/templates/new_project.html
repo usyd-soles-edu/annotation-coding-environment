@@ -20,11 +20,12 @@
 
     <div class="ace-task-location">
       <span class="ace-task-label">Location</span>
-      <button id="choose-project-folder-btn" class="ace-btn" type="button">
-        Choose folder
-      </button>
-      <span class="ace-task-key-hint">↑↓</span>
-      <span id="new-project-folder-label" class="ace-task-path">No folder chosen</span>
+      <div class="ace-task-location-card">
+        <button id="choose-project-folder-btn" class="ace-btn" type="button">
+          Choose folder
+        </button>
+        <span id="new-project-folder-label" class="ace-task-path">No folder chosen</span>
+      </div>
       <input id="new-project-folder" name="folder" type="hidden" value="">
     </div>
 
@@ -269,6 +270,10 @@ window.addEventListener("keydown", function(event) {
 
   nameInput.focus({ preventScroll: true });
   updateFormState();
+  var ambient = document.getElementById("ace-statusbar-ambient");
+  if (ambient) {
+    ambient.textContent = "\u2191\u2193 Move fields \u00b7 Enter Create \u00b7 Esc Home";
+  }
 })();
 </script>
 {% endblock %}

@@ -76,11 +76,10 @@ def test_landing_project_actions_are_keyboard_named(client):
     assert 'rel="noopener noreferrer"' in resp.text
     assert 'aria-label="User guide, opens in a new tab"' in resp.text
     assert '<span class="ace-home-tool-label">User guide</span>' in resp.text
-    assert 'id="ace-home-shortcuts" class="ace-home-shortcuts"' in resp.text
-    assert '<span class="ace-home-shortcuts-title">Shortcuts</span>' in resp.text
-    assert '<span class="ace-home-shortcut-pair"><kbd>n</kbd><span>New</span></span>' in resp.text
-    assert '<span class="ace-home-shortcut-pair"><kbd>o</kbd><span>Open</span></span>' in resp.text
-    assert '<span class="ace-home-shortcut-pair"><kbd>a</kbd><span>Agreement</span></span>' in resp.text
+    assert '<kbd class="ace-home-kbd" aria-hidden="true">n</kbd>' in resp.text
+    assert '<kbd class="ace-home-kbd" aria-hidden="true">o</kbd>' in resp.text
+    assert '<kbd class="ace-home-kbd" aria-hidden="true">a</kbd>' in resp.text
+    assert 'class="ace-home-version"' in resp.text
     assert 'id="ace-home-message"' in resp.text
     assert 'id="new-project-form"' not in resp.text
     assert "Cloud-synced folders" not in resp.text
