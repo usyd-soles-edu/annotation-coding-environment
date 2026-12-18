@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from ace.models.assignment import _ensure_assignments_no_commit
-from ace.models.source import _add_source_no_commit
+from ace.models.source import _add_source_no_commit, _next_source_sort_order
 
 _CSV_ENCODINGS = ("utf-8", "cp1252", "latin-1")
 _TEXT_EXTENSIONS = ("*.txt", "*.md")
@@ -779,6 +779,9 @@ def _insert_candidates(
         conn.execute("BEGIN IMMEDIATE")
         transaction_started = True
         existing = _existing_display_ids(conn)
+        # BEGIN IMMEDIATE holds the writer lock for this entire batch, so no
+        # other import can take these positions before the commit.
+        next_order = _next_source_sort_order(conn)
         for candidate in candidates:
             if should_cancel is not None and should_cancel():
                 raise ImportCancelled
@@ -800,9 +803,11 @@ def _insert_candidates(
                         source_column=candidate.source_column,
                         metadata=candidate.metadata,
                         section_heading_spans=candidate.section_heading_spans,
+                        sort_order=next_order,
                     )
                 )
                 existing.add(candidate.display_id)
+                next_order += 1
             if on_progress is not None:
                 on_progress(processed)
         if should_cancel is not None and should_cancel():

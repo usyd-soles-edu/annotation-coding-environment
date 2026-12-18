@@ -34,6 +34,31 @@ from ace.services.importer import (
 from ace.models.source import add_source
 
 
+@pytest.mark.parametrize("count", [100, 400])
+def test_batch_import_reads_source_order_once(tmp_db, tmp_path, count):
+    conn = create_project(tmp_db, "Batch ordering")
+    add_source(conn, "Existing", "Keep me", "row")
+    conn.execute("UPDATE source SET sort_order = 30")
+    conn.commit()
+    path = tmp_path / "batch.csv"
+    path.write_text("id,text\nExisting,Keep me\nEmpty,\n" +
+                    "".join(f"S{i},Text {i}\n" for i in range(count)), encoding="utf-8")
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        result = import_csv(conn, path, "id", ["text"])
+        sources = list_sources(conn)
+        assert result.created == count
+        assert result.duplicate_skipped == result.empty_skipped == 1
+        assert [r["display_id"] for r in sources] == ["Existing"] + [f"S{i}" for i in range(count)]
+        assert [r["sort_order"] for r in sources] == list(range(30, 31 + count))
+        order_scans = [sql for sql in statements if "MAX(sort_order)" in sql]
+        assert len(order_scans) == 1
+        assert conn.execute("SELECT COUNT(*) FROM assignment").fetchone()[0] == count + 1
+    finally:
+        conn.close()
+
+
 def test_import_csv_creates_sources(tmp_db, sample_csv):
     conn = create_project(tmp_db, "test")
     count, _skipped, _ids = import_csv(conn, sample_csv, id_column="participant_id", text_columns=["reflection"])

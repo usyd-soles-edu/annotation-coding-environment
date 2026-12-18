@@ -100,6 +100,8 @@ def _add_source_no_commit(
     source_column: str | None = None,
     metadata: dict | None = None,
     section_heading_spans: Sequence[tuple[int, int]] | None = None,
+    *,
+    sort_order: int | None = None,
 ) -> str:
     now = datetime.now(timezone.utc).isoformat()
     source_id = uuid.uuid4().hex
@@ -109,8 +111,8 @@ def _add_source_no_commit(
         content_text, section_heading_spans
     )
 
-    max_order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM source").fetchone()[0]
-    sort_order = max_order + 1
+    if sort_order is None:
+        sort_order = _next_source_sort_order(conn)
 
     conn.execute(
         "INSERT INTO source (id, display_id, source_type, source_column, filename, metadata_json, sort_order, created_at) "
@@ -124,6 +126,10 @@ def _add_source_no_commit(
         (source_id, content_text, content_hash, section_headings_json),
     )
     return source_id
+
+
+def _next_source_sort_order(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM source").fetchone()[0] + 1
 
 
 def get_source(conn: sqlite3.Connection, source_id: str) -> sqlite3.Row:
