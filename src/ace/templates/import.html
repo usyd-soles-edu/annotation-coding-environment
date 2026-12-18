@@ -19,11 +19,9 @@
   <!-- Step 1: Choose import type -->
   <div class="ace-wizard-step {% if source_count == 0 %}active{% endif %}" id="step-choose"{% if source_count > 0 %} hidden{% endif %}>
     <div class="ace-wizard-screen-top">
-      <span class="ace-wizard-crumb">Import data</span>
       <span class="ace-wizard-pill">{{ project_name }}</span>
     </div>
     <h1 class="ace-wizard-title" tabindex="-1">Choose your source data</h1>
-    <p class="ace-wizard-hint">ACE can import a table of responses or a folder of individual text files.</p>
     <div class="ace-route-list">
       <button id="import-spreadsheet-button" class="ace-route-row" type="button" onclick="pickAndImportFile()">
         <span>
@@ -45,9 +43,6 @@
       <progress id="import-preview-progress-bar"></progress>
       <p data-import-preview-progress-text role="status" aria-live="polite">Scanning rows…</p>
       <button class="ace-btn" type="button" data-import-preview-cancel>Cancel preview</button>
-    </div>
-    <div class="ace-import-actions ace-import-actions--secondary">
-      <a class="ace-wizard-link ace-wizard-link--inline" href="/">Back to home</a>
     </div>
   </div>
 
@@ -532,6 +527,11 @@
         setImportMessage(pickerErrorMessage(error, "Could not open the folder picker."), "err");
       });
   };
+
+  var ambient = document.getElementById("ace-statusbar-ambient");
+  if (ambient) {
+    ambient.textContent = {{ ("Import \u00b7 " ~ project_name ~ " \u00b7 Esc Home") | tojson }};
+  }
 })();
 </script>
 {% endblock %}
