@@ -1,6 +1,7 @@
 """Later imports must remain aligned with the coder's source indices."""
 
 import re
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,86 @@ from ace.models.codebook import add_code
 from ace.models.project import list_coders
 from ace.models.source import list_sources
 from ace.models.source_note import get_note, upsert_note
+
+
+def test_global_coding_count_does_not_load_source_metadata(tmp_path):
+    from ace.models.source import add_source
+    from ace.routes.pages import _global_coding_context
+
+    conn = create_project(tmp_path / "metadata.ace", "Counting")
+    coder = list_coders(conn)[0]["id"]
+    sources = [add_source(conn, f"S{i}", "Text.", "row", metadata={"large": "x" * 10000})
+               for i in range(10)]
+    metadata_rows = []
+
+    def rows(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        if "metadata_json" in row.keys():
+            metadata_rows.append(row["metadata_json"])
+        return row
+
+    conn.row_factory = rows
+    try:
+        # Also covers repairing missing assignments on a cold context build.
+        context = _global_coding_context(conn, coder)
+        assert context["total_sources"] == 10
+        assert [a["source_id"] for a in context["assignments"]] == sources
+        assert [a["source_id"] for a in context["sources_json"]] == sources
+        assert metadata_rows == []
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("count", [0, 10])
+def test_coding_page_counts_sources_without_loading_metadata(tmp_path, monkeypatch, count):
+    from ace.models.source import add_source
+    from ace.routes import pages
+
+    project = tmp_path / "page-count.ace"
+    conn = create_project(project, "Page count")
+    try:
+        coder = list_coders(conn)[0]["id"]
+        sources = [add_source(conn, f"S{i}", "Text.", "row",
+                              metadata={"large": "x" * 10000}) for i in range(count)]
+    finally:
+        conn.close()
+    metadata_rows = []
+    original_get_db = pages.get_db
+
+    def observed_db(request):
+        generator = original_get_db(request)
+        conn = next(generator)
+
+        def rows(cursor, values):
+            row = sqlite3.Row(cursor, values)
+            if "metadata_json" in row.keys():
+                metadata_rows.append(row["metadata_json"])
+            return row
+
+        conn.row_factory = rows
+        try:
+            yield conn
+        finally:
+            generator.close()
+
+    monkeypatch.setattr(pages, "get_db", observed_db)
+    app = create_app()
+    with TestClient(app) as client:
+        app.state.project_path = str(project)
+        app.state.coder_id = coder
+        response = client.get("/code", headers={"HX-Request": "true"})
+        assert response.status_code == 200
+        if count:
+            assert "S0" in response.text
+            assert "HX-Redirect" not in response.headers
+        else:
+            assert response.headers["HX-Redirect"] == "/import"
+    assert metadata_rows == []
+    conn = open_project(project)
+    try:
+        assert [row["source_id"] for row in get_assignments_for_coder(conn, coder)] == sources
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("kind", ["csv", "folder"])

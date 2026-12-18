@@ -132,6 +132,10 @@ def _next_source_sort_order(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COALESCE(MAX(sort_order), 0) FROM source").fetchone()[0] + 1
 
 
+def count_sources(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM source").fetchone()[0]
+
+
 def get_source(conn: sqlite3.Connection, source_id: str) -> sqlite3.Row:
     return conn.execute("SELECT * FROM source WHERE id = ?", (source_id,)).fetchone()
 
