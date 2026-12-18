@@ -2904,6 +2904,21 @@
     });
   }
 
+  // Geometry is fresh for each paint, flash or preview; all its annotations
+  // share this paragraph index. Resizes and source changes rebuild it.
+  function _indexParaBreaks(paraBreakRects) {
+    // The break check only needs the greatest bottom among breaks that start
+    // above this rect. Binary search avoids a scan for every paragraph line.
+    const breaks = paraBreakRects.slice().sort(function (a, b) {
+      return a.top - b.top;
+    });
+    const breakBottoms = [];
+    for (const br of breaks) {
+      breakBottoms.push(Math.max(br.bottom, breakBottoms.at(-1) ?? -Infinity));
+    }
+    return { breaks, breakBottoms };
+  }
+
   /**
    * Merge DOMRectList entries from a Range into per-visual-line rects.
    * Steps:
@@ -2918,22 +2933,14 @@
    *      left/right/top/bottom per group. This collapses sub-pixel gaps at
    *      sentence boundaries.
    */
-  function _mergeRectsByLine(rects, paraBreakRects) {
+  function _mergeRectsByLine(rects, paraBreakIndex) {
     const PARA_SLOP = 1;
     const sorted = Array.from(rects).filter(function (r) {
       return r.width >= 1 && r.height >= 1;
     }).sort(function (a, b) {
       return a.top - b.top || a.left - b.left;
     });
-    // The break check only needs the greatest bottom among breaks that start
-    // above this rect. Binary search avoids a scan for every paragraph line.
-    const breaks = (paraBreakRects || []).slice().sort(function (a, b) {
-      return a.top - b.top;
-    });
-    const breakBottoms = [];
-    for (const br of breaks) {
-      breakBottoms.push(Math.max(br.bottom, breakBottoms.at(-1) ?? -Infinity));
-    }
+    const { breaks, breakBottoms } = paraBreakIndex;
     function firstTopAfter(items, top) {
       let low = 0;
       let high = items.length;
@@ -3078,7 +3085,7 @@
 
     const textIndex = _buildTextIndex(body);
     if (!textIndex.length) return;
-    const paraBreakRects = _paraBreakRects(body);
+    const paraBreakIndex = _indexParaBreaks(_paraBreakRects(body));
     const lineHeight = parseFloat(getComputedStyle(body).lineHeight);
     const overlayRect = svg.getBoundingClientRect();
 
@@ -3097,7 +3104,7 @@
       }
       if (!firstRange) firstRange = range;
       for (const line of _fillWrappedLineGaps(
-        _mergeRectsByLine(range.getClientRects(), paraBreakRects), lineHeight, overlayRect.top
+        _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       )) {
         const x = Math.floor(line.left - overlayRect.left);
         const y = line.y;
@@ -3149,7 +3156,7 @@
 
     const textIndex = _buildTextIndex(body);
     if (!textIndex.length) return;
-    const paraBreakRects = _paraBreakRects(body);
+    const paraBreakIndex = _indexParaBreaks(_paraBreakRects(body));
     const lineHeight = parseFloat(getComputedStyle(body).lineHeight);
     const overlayRect = svg.getBoundingClientRect();
 
@@ -3166,7 +3173,7 @@
         continue;
       }
       for (const line of _fillWrappedLineGaps(
-        _mergeRectsByLine(range.getClientRects(), paraBreakRects), lineHeight, overlayRect.top
+        _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       )) {
         const x = Math.floor(line.left - overlayRect.left);
         const y = line.y;
@@ -3311,7 +3318,7 @@
       return;
     }
 
-    const paraBreakRects = _paraBreakRects(body);
+    const paraBreakIndex = _indexParaBreaks(_paraBreakRects(body));
     const lineHeight = parseFloat(getComputedStyle(body).lineHeight);
     // Keep SVG writes out of the live overlay while Range geometry is read.
     const highlightRects = document.createDocumentFragment();
@@ -3329,7 +3336,7 @@
         continue;
       }
       const lines = _fillWrappedLineGaps(
-        _mergeRectsByLine(range.getClientRects(), paraBreakRects), lineHeight, overlayRect.top
+        _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       );
       for (const line of lines) {
         const x = Math.floor(line.left - overlayRect.left);

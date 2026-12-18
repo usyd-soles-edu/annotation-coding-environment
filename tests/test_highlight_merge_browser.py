@@ -1,5 +1,6 @@
 """Long cross-paragraph highlights stay on text lines in every web engine."""
 
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -164,5 +165,118 @@ def test_dense_navigation_inserts_highlights_in_one_batch(tmp_path, engine):
                                       for write in writes), writes
                 assert len(rects) >= 150
                 assert all(width > 0 and height > 0 for width, height in rects)
+            finally:
+                browser.close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
+def test_paragraph_index_is_shared_and_rebuilt_for_each_overlay(tmp_path, engine):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    project = tmp_path / "paragraph-index.ace"
+    conn = create_project(str(project), "Paragraph index")
+    coder_id = list_coders(conn)[0]["id"]
+    text = "\n\n".join(
+        (f"Paragraph {i}. " + "Café 🐨 and long wrapped text. " * 8).rstrip()
+        for i in range(12)
+    )
+    source_id = add_source(conn, "S1", text, "row")
+    add_source(conn, "S2", "Another source.\n\nFresh paragraph geometry.", "row")
+    code_id = add_code(conn, "Example", "#336699")
+    add_annotation(conn, source_id, coder_id, code_id, 0, len(text), text)
+    for i in range(12):
+        start = text.index(f"Paragraph {i}.")
+        add_annotation(conn, source_id, coder_id, code_id, start, start + 80, text[start:start + 80])
+    conn.close()
+
+    # Expose the real drawing functions only in this test response. The
+    # production bundle keeps these helpers private to its IIFE.
+    script = (Path(__file__).parents[1] / "src/ace/static/js/bridge.js").read_text(encoding="utf-8")
+    end = script.rindex("})();")
+    script = script[:end] + """
+      window.__testOverlays = {paint: _paintSvg, flash: _renderFlashRects,
+        preview: _renderAppliedCodePreviewRects, clear: _clearAppliedCodePreview};
+    """ + script[end:]
+
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+        app.state.project_path = str(project)
+        app.state.coder_id = coder_id
+        with sync_api.sync_playwright() as playwright:
+            browser = getattr(playwright, engine).launch()
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+
+                def serve(route):
+                    if urlsplit(route.request.url).path == "/static/js/bridge.js":
+                        route.fulfill(status=200, content_type="application/javascript", body=script)
+                    else:
+                        _serve_from_test_client(client, route)
+
+                page.route("http://127.0.0.1:8080/**", serve)
+                page.goto("http://127.0.0.1:8080/code")
+                page.wait_for_function("window.__testOverlays && document.querySelector('#ace-hl-overlay rect')")
+                page.evaluate("""() => {
+                    const original = Element.prototype.getBoundingClientRect;
+                    Element.prototype.getBoundingClientRect = function () {
+                        const rect = original.call(this);
+                        if (!this.classList.contains('ace-para-break')) return rect;
+                        return {top: rect.top, get bottom() {
+                            window.__paragraphBottomReads++;
+                            return rect.bottom;
+                        }};
+                    };
+                }""")
+
+                def inspect_overlays():
+                    result = page.evaluate("""() => {
+                        const annotations = JSON.parse(document.getElementById('ace-ann-data').dataset.annotations);
+                        const count = document.querySelectorAll('.ace-para-break').length;
+                        const geometry = selector => Array.from(document.querySelectorAll(selector), el =>
+                            ['x', 'y', 'width', 'height'].map(name => Number(el.getAttribute(name))));
+                        const last = document.querySelector('.ace-sentence:last-child');
+                        const lastLine = Array.from(last.getClientRects()).at(-1);
+                        const overlayTop = document.getElementById('ace-hl-overlay').getBoundingClientRect().top;
+                        const output = {count, lastBottom: Math.floor(lastLine.bottom - overlayTop)};
+                        for (const [kind, selector] of [
+                            ['paint', 'rect[data-ace-hl="1"]'],
+                            ['flash', 'rect.ace-flash'], ['preview', 'rect.ace-code-preview']
+                        ]) {
+                            window.__paragraphBottomReads = 0;
+                            if (kind === 'preview') window.__testOverlays.clear();
+                            window.__testOverlays[kind](annotations);
+                            output[kind] = {reads: window.__paragraphBottomReads, rects: geometry(selector)};
+                        }
+                        return output;
+                    }""")
+                    assert result["count"] > 0
+                    assert max(y + h for _, y, _, h in result["paint"]["rects"]) >= result["lastBottom"] - 1
+                    for kind in ("paint", "flash", "preview"):
+                        assert result[kind]["reads"] == result["count"], result
+                        assert result[kind]["rects"] == result["paint"]["rects"]
+                        assert all(width > 0 and 0 < height < 50
+                                   for _, _, width, height in result[kind]["rects"])
+                    return result["paint"]["rects"]
+
+                before = inspect_overlays()
+                page.set_viewport_size({"width": 1000, "height": 800})
+                page.wait_for_function("document.documentElement.clientWidth === 1000")
+                resized = inspect_overlays()
+                assert resized != before
+                page.locator("#text-panel").click(position={"x": 5, "y": 5})
+                page.keyboard.press("n")
+                page.wait_for_function("document.documentElement.dataset.aceNoteOpen === '1'")
+                page.evaluate("() => Promise.all(document.getAnimations().map(a => a.finished))")
+                notes = inspect_overlays()
+                assert page.locator("#note-drawer").is_visible()
+                page.evaluate("window.aceNavigate(1)")
+                page.wait_for_function("window.__aceCurrentIndex === 1 && !document.body.dataset.aceNavigating")
+                assert page.locator('rect[data-ace-hl="1"]').count() == 0
+                page.evaluate("window.aceNavigate(0)")
+                page.wait_for_function("window.__aceCurrentIndex === 0 && !document.body.dataset.aceNavigating")
+                assert inspect_overlays() == notes
+                assert not errors, errors
             finally:
                 browser.close()
