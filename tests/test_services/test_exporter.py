@@ -3,8 +3,10 @@
 import csv
 import io
 import json
+import sqlite3
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ace.app import create_app
@@ -13,6 +15,50 @@ from ace.models.source import add_source
 from ace.models.codebook import add_code
 from ace.models.annotation import add_annotation
 from ace.services.exporter import export_annotations_csv, merge_adjacent_annotations
+
+
+@pytest.mark.parametrize("count", [100, 400])
+def test_merged_export_copies_each_completed_passage_once(tmp_db, tmp_path, count):
+    conn = create_project(tmp_db, "Merged export work")
+    text = "é 🐍 " * count
+    source = add_source(conn, "S1", text, "row")
+    code = add_code(conn, "Theme", "#123456")
+    coder = conn.execute("SELECT id FROM coder").fetchone()[0]
+    ids = [add_annotation(conn, source, coder, code, i * 4, i * 4 + 3,
+                          text[i * 4:i * 4 + 3], memo=f"Memo {i}")
+           for i in range(count)]
+    copied = 0
+    slices = 0
+
+    class CountedText(str):
+        def __getitem__(self, key):
+            nonlocal copied, slices
+            result = super().__getitem__(key)
+            if isinstance(key, slice):
+                copied += len(result)
+                slices += 1
+            return result
+
+    def rows(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        if "content_text" in row.keys():
+            return {"content_text": CountedText(row["content_text"])}
+        return row
+
+    conn.row_factory = rows
+    output = tmp_path / "merged.csv"
+    try:
+        assert export_annotations_csv(conn, output, merge_adjacent=True) == 1
+        with output.open(encoding="utf-8", newline="") as stream:
+            result, = csv.DictReader(stream)
+        assert result["selected_text"] == text[:-1]
+        assert json.loads(result["merged_memos_json"]) == [
+            {"annotation_id": aid, "memo": f"Memo {i}"} for i, aid in enumerate(ids)
+        ]
+        assert slices == 1
+        assert copied == len(text) - 1
+    finally:
+        conn.close()
 
 
 def test_annotation_export_preserves_exact_spans_and_all_merged_memos(tmp_db, tmp_path):

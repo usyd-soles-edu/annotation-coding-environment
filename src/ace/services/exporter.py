@@ -163,20 +163,20 @@ def _iter_merged_export_rows(
             gap = out["start_offset"] - current["end_offset"] if current else None
             if gap is not None and 0 <= gap <= 5:
                 current["end_offset"] = out["end_offset"]
-                current["selected_text"] = source_text[
-                    current["start_offset"]:current["end_offset"]
-                ]
                 memos.append(memo)
             else:
                 if current is not None:
+                    current["selected_text"] = source_text[
+                        current["start_offset"]:current["end_offset"]
+                    ]
                     current["merged_memos_json"] = json.dumps(memos, ensure_ascii=False)
                     yield current
                 current = out
-                current["selected_text"] = source_text[
-                    current["start_offset"]:current["end_offset"]
-                ]
                 memos = [memo]
         if current is not None:
+            current["selected_text"] = source_text[
+                current["start_offset"]:current["end_offset"]
+            ]
             current["merged_memos_json"] = json.dumps(memos, ensure_ascii=False)
             yield current
 
