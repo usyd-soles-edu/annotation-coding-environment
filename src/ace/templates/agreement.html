@@ -15,8 +15,10 @@
     <div class="ace-agreement-empty">
       <p>Select 2 or more .ace files to compute agreement. Each .ace file holds one coder's work.</p>
       <div class="ace-agreement-empty-actions">
-        <button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()">Choose files</button>
-        <span class="ace-agreement-empty-shortcut">F</span>
+        <button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()">
+          <span>Choose files</span>
+          <span class="ace-agreement-empty-shortcut">F</span>
+        </button>
       </div>
     </div>
   </div>
@@ -101,8 +103,7 @@
       '<div class="ace-agreement-error">' +
       '<p>Something went wrong. Please try again.</p>' +
       '<div class="ace-agreement-empty-actions">' +
-      '<button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()">Choose different files</button>' +
-      '<span class="ace-agreement-empty-shortcut">F</span>' +
+      '<button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()"><span>Choose different files</span><span class="ace-agreement-empty-shortcut">F</span></button>' +
       '</div>' +
       '</div>';
     _focusAgreementTitle();
@@ -617,6 +618,11 @@
       _suppressAgreementHistory = false;
     }
   });
+
+  var ambient = document.getElementById("ace-statusbar-ambient");
+  if (ambient) {
+    ambient.textContent = "F Choose files \u00b7 Esc Home";
+  }
 })();
 </script>
 {% endblock %}
