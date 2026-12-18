@@ -9,6 +9,7 @@
   if (!dataEl) return;
   let data = JSON.parse(dataEl.textContent);
   let sources = data.sources;
+  let sourcesByIdx = indexSources(sources);
 
   const tracksEl = document.getElementById("cv-tracks");
   const tableEl = document.getElementById("cv-table");
@@ -522,11 +523,21 @@
   // in the same order.
   let displayOrder = computeDisplayOrder();
 
-  function bySrcIdx(idx) { return sources.find((s) => s.idx === idx); }
+  function indexSources(items) {
+    const lookup = new Map();
+    for (const item of items) {
+      // Preserve the first match for legacy sources with tied positions.
+      if (!lookup.has(item.idx)) lookup.set(item.idx, item);
+    }
+    return lookup;
+  }
+
+  function bySrcIdx(idx) { return sourcesByIdx.get(idx); }
 
   function renderForData(newData) {
     data = newData;
     sources = data.sources;
+    sourcesByIdx = indexSources(sources);
 
     // Reset selection / cursor / filter state
     selectedSources.clear();
