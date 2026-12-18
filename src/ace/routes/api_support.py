@@ -2190,6 +2190,7 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
             return _AGREEMENT_STALE
         return None
 
+    loader = None
     try:
         check_cancelled()
         loader = AgreementLoader()
@@ -2240,3 +2241,6 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
             return _AGREEMENT_STALE
         logger.exception("agreement compute failed")
         return _fail("Agreement could not be computed.")
+    finally:
+        if loader is not None:
+            loader.release_extracted_data()
