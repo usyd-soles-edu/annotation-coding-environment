@@ -42,7 +42,12 @@ def _build_sparse_counts(
 
     per_code_counts: dict[str, Counter[int]] = {name: Counter() for name in code_names}
     per_source_counts: dict[str, Counter[int]] = {}
+    # Keep the original first-position order of masks. Floating-point metric
+    # reductions must retain that order, including the all-absent mask.
+    code_first: dict[str, dict[int, int]] = {name: {} for name in code_names}
+    code_ends: dict[str, int] = {}
 
+    total_coded_width = 0
     n_sources = len(dataset.sources)
     for src_i, source in enumerate(dataset.sources, start=1):
         if progress_callback:
@@ -63,32 +68,92 @@ def _build_sparse_counts(
         if not events:
             continue
 
-        active = [[0] * len(coder_ids) for _ in code_names]
-        current_masks = [0] * len(code_names)
-        active_total = 0
+        # Only changed, present code/coder masks need work at an endpoint.
+        # Absent-code counts are derived from the union of coded positions.
+        active: dict[tuple[int, int], int] = {}
+        current_masks: dict[int, int] = {}
+        # Positions within the concatenated coded regions, excluding gaps.
+        mask_starts: dict[int, int] = {}
+        coded_width = 0
         per_source = per_source_counts.setdefault(source.source_key, Counter())
+        source_first: dict[int, tuple[int, int]] = {}
+        source_ends: dict[int, int] = {}
 
         prev_pos: int | None = None
         for pos in sorted(events):
-            if prev_pos is not None and pos > prev_pos and active_total > 0:
-                width = pos - prev_pos
-                for idx, code_name in enumerate(code_names):
-                    mask = current_masks[idx]
-                    per_code_counts[code_name][mask] += width
-                    per_source[mask] += width
+            if prev_pos is not None and current_masks:
+                coded_width += pos - prev_pos
 
             for delta, code_idx, bit in events[pos]:
-                before = active[code_idx][bit]
-                active[code_idx][bit] += delta
-                after = active[code_idx][bit]
+                key = (code_idx, bit)
+                before = active.get(key, 0)
+                after = before + delta
+                if after:
+                    active[key] = after
+                else:
+                    del active[key]
+                old_mask = current_masks.get(code_idx, 0)
+                new_mask = old_mask
                 if before == 0 and after > 0:
-                    current_masks[code_idx] |= 1 << bit
-                    active_total += 1
+                    new_mask |= 1 << bit
                 elif before > 0 and after == 0:
-                    current_masks[code_idx] &= ~(1 << bit)
-                    active_total -= 1
+                    new_mask &= ~(1 << bit)
+                if new_mask == old_mask:
+                    continue
+
+                if old_mask:
+                    start = mask_starts[code_idx]
+                    width = coded_width - start
+                    if width:
+                        name = code_names[code_idx]
+                        global_start = total_coded_width + start
+                        prior_end = code_ends.get(name, 0)
+                        if global_start > prior_end:
+                            code_first[name].setdefault(0, prior_end)
+                        code_first[name].setdefault(old_mask, global_start)
+                        code_ends[name] = total_coded_width + coded_width
+                        per_code_counts[name][old_mask] += width
+                        per_source[old_mask] += width
+                        first = (start, code_idx)
+                        source_first[old_mask] = min(source_first.get(old_mask, first), first)
+                        prior_end = source_ends.get(code_idx, 0)
+                        if start > prior_end:
+                            gap = (prior_end, code_idx)
+                            source_first[0] = min(source_first.get(0, gap), gap)
+                        source_ends[code_idx] = coded_width
+                if new_mask:
+                    current_masks[code_idx] = new_mask
+                    mask_starts[code_idx] = coded_width
+                else:
+                    del current_masks[code_idx]
+                    del mask_starts[code_idx]
 
             prev_pos = pos
+
+        total_coded_width += coded_width
+        absent_width = coded_width * len(code_names) - sum(per_source.values())
+        if absent_width:
+            per_source[0] = absent_width
+            for code_idx, end in source_ends.items():
+                if end < coded_width:
+                    gap = (end, code_idx)
+                    source_first[0] = min(source_first.get(0, gap), gap)
+            if len(source_ends) < len(code_names):
+                missing = next(i for i in range(len(code_names)) if i not in source_ends)
+                gap = (0, missing)
+                source_first[0] = min(source_first.get(0, gap), gap)
+        per_source_counts[source.source_key] = Counter({
+            mask: per_source[mask] for mask in sorted(per_source, key=source_first.__getitem__)
+        })
+
+    for name, counts in per_code_counts.items():
+        absent_width = total_coded_width - sum(counts.values())
+        if absent_width:
+            counts[0] = absent_width
+            code_first[name].setdefault(0, code_ends.get(name, 0))
+        per_code_counts[name] = Counter({
+            mask: counts[mask] for mask in sorted(counts, key=code_first[name].__getitem__)
+        })
 
     return per_code_counts, per_source_counts, code_source_sets
 
