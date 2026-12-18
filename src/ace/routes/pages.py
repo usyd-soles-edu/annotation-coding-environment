@@ -55,7 +55,7 @@ def _annotation_excerpt(source_text: str, start: int, end: int, limit: int = 58)
 @router.get("/", response_class=HTMLResponse)
 async def landing(request: Request):
     templates = request.app.state.templates
-    return templates.TemplateResponse(request, "landing.html")
+    return templates.TemplateResponse(request, "landing.html", {"version": __version__})
 
 
 @router.get("/new-project", response_class=HTMLResponse)
