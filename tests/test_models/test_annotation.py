@@ -286,6 +286,39 @@ def test_merging_touching_boundary(tmp_db):
     assert rows[0]["start_offset"] == 0 and rows[0]["end_offset"] == 20
 
 
+def test_merging_inline_whitespace_between_sentences(tmp_db):
+    conn = create_project(tmp_db, "Test")
+    source_id = add_source(conn, "S1", "First sentence. Second sentence.", "row")
+    coder_id = list_coders(conn)[0]["id"]
+    code_id = add_code(conn, "Theme A", "#FF0000")
+    old_id = add_annotation(conn, source_id, coder_id, code_id, 0, 15, "First sentence.")
+
+    # Space at index 15 separates sentence 1 and sentence 2 (matches pySBD offsets).
+    new_id, replaced = add_annotation_merging(
+        conn, source_id, coder_id, code_id, 16, 32, "Second sentence.",
+    )
+    assert replaced == [old_id]
+    rows = get_annotations_for_source(conn, source_id, coder_id)
+    assert len(rows) == 1
+    assert rows[0]["start_offset"] == 0 and rows[0]["end_offset"] == 32
+    assert rows[0]["selected_text"] == "First sentence. Second sentence."
+
+
+def test_merging_does_not_cross_paragraph_break(tmp_db):
+    conn = create_project(tmp_db, "Test")
+    source_id = add_source(conn, "S1", "First paragraph.\n\nSecond paragraph.", "row")
+    coder_id = list_coders(conn)[0]["id"]
+    code_id = add_code(conn, "Theme A", "#FF0000")
+    add_annotation(conn, source_id, coder_id, code_id, 0, 16, "First paragraph.")
+
+    _new_id, replaced = add_annotation_merging(
+        conn, source_id, coder_id, code_id, 18, 35, "Second paragraph.",
+    )
+    assert replaced == []
+    rows = get_annotations_for_source(conn, source_id, coder_id)
+    assert len(rows) == 2
+
+
 def test_merging_multiple_disjoint_annotations(tmp_db):
     conn = create_project(tmp_db, "Test")
     source_id, coder_id, code_id = _setup(conn)

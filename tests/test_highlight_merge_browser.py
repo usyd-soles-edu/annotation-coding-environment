@@ -70,6 +70,8 @@ def _highlight_geometry(tmp_path, engine, text, *, fractional_line_height=False)
                     y: Number(el.getAttribute('y')),
                     width: Number(el.getAttribute('width')),
                     height: Number(el.getAttribute('height')),
+                    rx: Number(el.getAttribute('rx')),
+                    ry: Number(el.getAttribute('ry')),
                 }))""")
                 return geometry
             finally:
@@ -89,17 +91,22 @@ def test_long_cross_paragraph_highlight_has_no_block_rectangles(tmp_path, engine
 
 @pytest.mark.slow
 @pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
-def test_wrapped_highlight_fills_line_gaps_but_keeps_paragraph_break(tmp_path, engine):
+def test_wrapped_highlight_uses_uniform_rounded_bands(tmp_path, engine):
     text = ("A long sentence with enough words to wrap across the reading column. " * 5).strip()
     text += "\n\nA separate paragraph."
     geometry = _highlight_geometry(tmp_path, engine, text, fractional_line_height=True)
+    heights = [rect["height"] for rect in geometry]
     gaps = [next_rect["y"] - rect["y"] - rect["height"]
             for rect, next_rect in zip(geometry, geometry[1:])]
 
     assert len(geometry) >= 5
-    assert len([gap for gap in gaps if gap > 1]) == 1
-    assert max(gaps) >= 10
-    assert all(gap == 0 for gap in gaps if gap != max(gaps)), gaps
+    # Every line (including single-line trailing paragraph) shares a uniform compact height.
+    assert max(heights) - min(heights) <= 1, heights
+    assert max(heights) < 34, heights
+    assert all(rect["rx"] == 2 and rect["ry"] == 2 for rect in geometry)
+    # Clean breathing room between wrapped lines, larger gap at paragraph break.
+    assert all(gap > 0 for gap in gaps), gaps
+    assert max(gaps) > min(gaps) + 8, gaps
 
 
 @pytest.mark.slow

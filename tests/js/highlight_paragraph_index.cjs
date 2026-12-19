@@ -6,7 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../../src/ace/static/js/bridge.js"), "utf8");
 const from = source.indexOf("  const CONTAIN_SLOP =");
-const to = source.indexOf("  /**\n   * Extend wrapped lines", from);
+const to = source.indexOf("  const HL_PAD_Y =", from);
 assert(from >= 0 && to > from);
 const context = vm.createContext({});
 vm.runInContext(source.slice(from, to), context);

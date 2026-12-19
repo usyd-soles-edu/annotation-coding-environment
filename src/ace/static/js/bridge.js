@@ -3019,40 +3019,23 @@
     return lines;
   }
 
+  const HL_PAD_Y = 3;
+  const HL_PAD_X = 2;
+  const HL_RADIUS = 2;
+
   /**
-   * Extend wrapped lines to their shared line boundaries. Range rectangles
-   * cover the glyphs, leaving a visible strip of background between lines at
-   * the coding view's generous line height. Keep paragraph breaks separate:
-   * their extra vertical space makes the next line farther than one line box.
+   * Shape each visual line into a uniform compact highlight band with small
+   * vertical padding so single-line and multi-line highlights share the exact
+   * same height and never jump when wrapping across lines.
    */
   function _fillWrappedLineGaps(lines, lineHeight, overlayTop) {
-    const halfGaps = [];
-    for (let i = 0; i < lines.length - 1; i++) {
-      const current = lines[i];
-      const next = lines[i + 1];
-      const gap = next.top - current.bottom;
-      const step = next.top - current.top;
-      halfGaps.push(Number.isFinite(lineHeight) && gap > 0 && step <= lineHeight + 2
-        ? gap / 2 : 0);
-    }
-    const filled = lines.map(function (line, i) {
-      const before = halfGaps[i - 1] || 0;
-      const after = halfGaps[i] || 0;
+    return lines.map(function (line) {
       return {
         ...line,
-        y: Math.floor(line.top - (before || after) - overlayTop),
-        bottom: Math.ceil(line.bottom + (after || before) - overlayTop),
+        y: Math.floor(line.top - HL_PAD_Y - overlayTop),
+        bottom: Math.ceil(line.bottom + HL_PAD_Y - overlayTop),
       };
     });
-    // Quantise each shared boundary once. Independently flooring one rect's
-    // top and ceiling its neighbour's bottom double-paints fractional pixels.
-    for (let i = 0; i < halfGaps.length; i++) {
-      if (!halfGaps[i]) continue;
-      const boundary = Math.round((lines[i].bottom + lines[i + 1].top) / 2 - overlayTop);
-      filled[i].bottom = boundary;
-      filled[i + 1].y = boundary;
-    }
-    return filled;
   }
 
   // ResizeObserver state — single observer re-attached after each paint.
@@ -3106,9 +3089,9 @@
       for (const line of _fillWrappedLineGaps(
         _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       )) {
-        const x = Math.floor(line.left - overlayRect.left);
+        const x = Math.floor(line.left - overlayRect.left) - HL_PAD_X;
         const y = line.y;
-        const right = Math.ceil(line.right - overlayRect.left);
+        const right = Math.ceil(line.right - overlayRect.left) + HL_PAD_X;
         const bottom = line.bottom;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         el.setAttribute("class", "ace-flash ace-flash-" + ann.code_id);
@@ -3117,6 +3100,8 @@
         el.setAttribute("y", y);
         el.setAttribute("width", right - x);
         el.setAttribute("height", bottom - y);
+        el.setAttribute("rx", HL_RADIUS);
+        el.setAttribute("ry", HL_RADIUS);
         svg.appendChild(el);
       }
     }
@@ -3175,9 +3160,9 @@
       for (const line of _fillWrappedLineGaps(
         _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       )) {
-        const x = Math.floor(line.left - overlayRect.left);
+        const x = Math.floor(line.left - overlayRect.left) - HL_PAD_X;
         const y = line.y;
-        const right = Math.ceil(line.right - overlayRect.left);
+        const right = Math.ceil(line.right - overlayRect.left) + HL_PAD_X;
         const bottom = line.bottom;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         el.setAttribute("class", "ace-code-preview ace-flash-" + ann.code_id);
@@ -3186,6 +3171,8 @@
         el.setAttribute("y", y);
         el.setAttribute("width", right - x);
         el.setAttribute("height", bottom - y);
+        el.setAttribute("rx", HL_RADIUS);
+        el.setAttribute("ry", HL_RADIUS);
         svg.appendChild(el);
       }
     }
@@ -3339,9 +3326,9 @@
         _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       );
       for (const line of lines) {
-        const x = Math.floor(line.left - overlayRect.left);
+        const x = Math.floor(line.left - overlayRect.left) - HL_PAD_X;
         const y = line.y;
-        const right = Math.ceil(line.right - overlayRect.left);
+        const right = Math.ceil(line.right - overlayRect.left) + HL_PAD_X;
         const bottom = line.bottom;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         el.setAttribute("fill", "transparent");
@@ -3351,6 +3338,8 @@
         el.setAttribute("y", y);
         el.setAttribute("width", right - x);
         el.setAttribute("height", bottom - y);
+        el.setAttribute("rx", HL_RADIUS);
+        el.setAttribute("ry", HL_RADIUS);
         highlightRects.appendChild(el);
       }
     }
