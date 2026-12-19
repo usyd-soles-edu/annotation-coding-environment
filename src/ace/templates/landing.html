@@ -98,6 +98,7 @@
 
   var pendingRecentPath = "";
   var pendingRecentFromResume = false;
+  var pendingCreate = null;
 
   var newProjectLink = document.getElementById("new-project-link");
   var newProjectLabel = newProjectLink.querySelector(".ace-home-action-label");
@@ -156,8 +157,36 @@
         if (!r.ok) throw new Error("Native save dialog failed");
         return r.json();
       })
-      .then(function(data) { return data.path || ""; });
+      .then(function(data) {
+        return {
+          path: data.path || "",
+          confirmedOverwrite: data.confirmed_overwrite === true
+        };
+      });
   }
+
+  function submitProjectCreate(name, path, overwrite) {
+    pendingRecentPath = path;
+    pendingRecentFromResume = false;
+    pendingCreate = { name: name, path: path };
+    htmx.ajax("POST", "/api/project/create", {
+      values: { name: name, path: path, overwrite: overwrite ? "true" : "false" },
+      target: "#modal-container",
+      swap: "innerHTML"
+    });
+  }
+
+  window._aceConfirmOverwrite = function() {
+    if (!pendingCreate) return;
+    submitProjectCreate(pendingCreate.name, pendingCreate.path, true);
+  };
+
+  window._aceChooseAnotherFolder = function() {
+    pendingCreate = null;
+    pendingRecentPath = "";
+    modal.innerHTML = "";
+    createNewProject();
+  };
 
   // --- New project (single native Save dialog -> /import) ---
   function createNewProject() {
@@ -166,17 +195,11 @@
     newProjectLink.setAttribute("aria-busy", "true");
     newProjectLabel.textContent = "Creating...";
     pickSaveProjectPath()
-      .then(function(path) {
-        if (!path) return;
-        var fileName = basename(path);
+      .then(function(selection) {
+        if (!selection.path) return;
+        var fileName = basename(selection.path);
         var name = fileName.replace(/\.ace$/i, "").trim() || "Untitled";
-        pendingRecentPath = path;
-        pendingRecentFromResume = false;
-        htmx.ajax("POST", "/api/project/create", {
-          values: { name: name, path: path, overwrite: "true" },
-          target: "#modal-container",
-          swap: "innerHTML"
-        });
+        submitProjectCreate(name, selection.path, selection.confirmedOverwrite);
       })
       .catch(function() {
         setMessage("Could not open the save dialog. Try again.", "err");
@@ -337,6 +360,7 @@
       }
       pendingRecentPath = "";
       pendingRecentFromResume = false;
+      pendingCreate = null;
       return;
     }
     if (is2xx && redirected && pendingRecentPath) {
@@ -345,7 +369,10 @@
     if (redirected) {
       pendingRecentPath = "";
       pendingRecentFromResume = false;
+      pendingCreate = null;
       setMessage("", "");
+    } else if (path === "/api/project/create" && body.indexOf("project-overwrite-dialog") === -1) {
+      pendingCreate = null;
     }
   });
 

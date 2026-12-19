@@ -175,6 +175,7 @@
     });
     var step = document.getElementById(id);
     if (!step) return;
+    if (id === "step-columns") injectSkipToCodeLink(step);
     setImportMessage("", "");
     var title = step.querySelector(".ace-wizard-title, .ace-wizard-count, .ace-folder-preview-title, .ace-import-result-count");
     if (title) {
@@ -252,6 +253,7 @@
         if (!target) throw new Error("Import failed. Try again.");
         target.innerHTML = html;
         if (window.htmx && typeof htmx.process === "function") htmx.process(target);
+        if (target.id === "step-columns") injectSkipToCodeLink(target);
       });
     });
   }
@@ -493,6 +495,7 @@
           var target = document.getElementById("step-columns");
           target.innerHTML = result.html;
           htmx.process(target);
+          injectSkipToCodeLink(target);
           showStep("step-columns");
         }).catch(function() {
           if (activePreviewToken !== previewToken) return;

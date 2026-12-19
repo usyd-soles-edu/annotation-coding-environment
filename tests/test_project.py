@@ -109,7 +109,35 @@ def test_pick_save_appends_ace_extension(client, monkeypatch):
     )
     resp = client.post("/api/native/pick-save")
     assert resp.status_code == 200
-    assert resp.json() == {"path": "/tmp/My Study.ace"}
+    assert resp.json() == {"path": "/tmp/My Study.ace", "confirmed_overwrite": False}
+
+
+def test_pick_save_exact_ace_marks_confirmed_overwrite(client, monkeypatch):
+    import subprocess
+    from ace.routes import api_project_import
+
+    monkeypatch.setattr(api_project_import.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(
+        api_project_import,
+        "_run_osascript",
+        lambda _script: subprocess.CompletedProcess(
+            args=["osascript"], returncode=0, stdout="/tmp/My Study.ace\n", stderr=""
+        ),
+    )
+    resp = client.post("/api/native/pick-save")
+    assert resp.status_code == 200
+    assert resp.json() == {"path": "/tmp/My Study.ace", "confirmed_overwrite": True}
+
+    monkeypatch.setattr(
+        api_project_import,
+        "_run_osascript",
+        lambda _script: subprocess.CompletedProcess(
+            args=["osascript"], returncode=0, stdout="/tmp/My Study.ACE\n", stderr=""
+        ),
+    )
+    resp = client.post("/api/native/pick-save")
+    assert resp.status_code == 200
+    assert resp.json() == {"path": "/tmp/My Study.ace", "confirmed_overwrite": False}
 
 
 def test_pick_save_cancel_returns_empty_path(client, monkeypatch):
@@ -126,7 +154,7 @@ def test_pick_save_cancel_returns_empty_path(client, monkeypatch):
     )
     resp = client.post("/api/native/pick-save")
     assert resp.status_code == 200
-    assert resp.json() == {"path": ""}
+    assert resp.json() == {"path": "", "confirmed_overwrite": False}
 
 
 def test_new_project_page_is_minimal_and_keyboard_named(client):

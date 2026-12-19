@@ -303,15 +303,20 @@ async def pick_save_file():
         result = await asyncio.to_thread(_run_osascript, script)
         if result.returncode != 0:
             if "(-128)" in result.stderr:
-                return JSONResponse({"path": ""})
+                return JSONResponse({"path": "", "confirmed_overwrite": False})
             logger.warning("Native save dialog failed (exit code %s)", result.returncode)
-            return JSONResponse({"path": ""}, status_code=503)
+            return JSONResponse({"path": "", "confirmed_overwrite": False}, status_code=503)
         path = result.stdout.strip()
     else:
         path = await asyncio.to_thread(_tk_pick_save_file, "Untitled.ace")
-    if path and not path.lower().endswith(".ace"):
-        path = f"{path}.ace"
-    return JSONResponse({"path": path})
+    raw_path = path
+    if path:
+        if path.lower().endswith(".ace"):
+            path = f"{path[:-4]}.ace"
+        else:
+            path = f"{path}.ace"
+    confirmed_overwrite = bool(path and path == raw_path)
+    return JSONResponse({"path": path, "confirmed_overwrite": confirmed_overwrite})
 
 
 @router.post("/native/pick-files")
