@@ -151,6 +151,20 @@ def _tk_pick_files(filetypes: list[tuple[str, str]] | None = None) -> list[str]:
     return list(paths)
 
 
+def _tk_pick_save_file(default_name: str = "Untitled.ace") -> str:
+    from tkinter import filedialog
+    root = _tk_root()
+    path = filedialog.asksaveasfilename(
+        title="Create ACE project",
+        defaultextension=".ace",
+        filetypes=[("ACE project", "*.ace")],
+        initialfile=default_name,
+        confirmoverwrite=True,
+    )
+    root.destroy()
+    return path or ""
+
+
 def check_native_picker_runtime() -> None:
     """Confirm the packaged process can load its platform's picker runtime."""
     if platform.system() == "Darwin":

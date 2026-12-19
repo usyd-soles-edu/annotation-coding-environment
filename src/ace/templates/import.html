@@ -21,7 +21,10 @@
     <div class="ace-wizard-screen-top">
       <span class="ace-wizard-pill">{{ project_name }}</span>
     </div>
-    <h1 class="ace-wizard-title" tabindex="-1">Choose your source data</h1>
+    <h1 class="ace-wizard-title" tabindex="-1">{{ "Add more source data" if source_count > 0 else "Choose your source data" }}</h1>
+    {% if source_count > 0 %}
+    <p class="ace-wizard-existing-note">{{ source_count }} source{{ "s" if source_count != 1 else "" }} already in {{ project_name }}.</p>
+    {% endif %}
     <div class="ace-route-list">
       <button id="import-spreadsheet-button" class="ace-route-row" type="button" onclick="pickAndImportFile()">
         <span>
@@ -38,6 +41,12 @@
         <span aria-hidden="true">&rarr;</span>
       </button>
     </div>
+    {% if source_count > 0 %}
+    <div class="ace-wizard-escape-row">
+      <button class="ace-btn" type="button" onclick="showStep('step-existing')">&larr; Back to summary</button>
+      <a href="/code" class="ace-btn">Done adding sources &mdash; start coding &rarr;</a>
+    </div>
+    {% endif %}
     <div class="ace-import-progress" id="import-preview-progress" hidden>
       <label for="import-preview-progress-bar">Reading spreadsheet</label>
       <progress id="import-preview-progress-bar"></progress>
@@ -60,6 +69,27 @@
   var importPreviewSequence = 0;
 (function() {
   "use strict";
+
+  var existingSourceCount = {{ source_count | default(0) }};
+
+  function injectSkipToCodeLink(container) {
+    if (!container || existingSourceCount <= 0) return;
+    if (container.querySelector("[data-skip-to-code]")) return;
+    var backBtn = container.querySelector("[data-import-back], .ace-folder-preview-footer .ace-btn, .ace-wizard-actions .ace-btn");
+    if (!backBtn || !backBtn.parentNode) return;
+    var link = document.createElement("a");
+    link.href = "/code";
+    link.className = "ace-btn";
+    link.setAttribute("data-skip-to-code", "");
+    link.textContent = "Start coding anyway \u2192";
+    backBtn.parentNode.insertBefore(link, backBtn);
+  }
+
+  document.addEventListener("htmx:afterSwap", function(evt) {
+    if (evt.detail.target && evt.detail.target.id === "step-columns") {
+      injectSkipToCodeLink(evt.detail.target);
+    }
+  });
 
   function setImportMessage(text, kind) {
     var message = document.getElementById("import-message");

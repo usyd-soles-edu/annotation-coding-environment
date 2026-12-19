@@ -88,6 +88,8 @@
   var pendingRecentPath = "";
   var pendingRecentFromResume = false;
 
+  var newProjectLink = document.getElementById("new-project-link");
+  var newProjectLabel = newProjectLink.querySelector(".ace-home-action-label");
   var openExistingBtn = document.getElementById("open-existing-btn");
   var openExistingLabel = openExistingBtn.querySelector(".ace-home-action-label");
   var message = document.getElementById("ace-home-message");
@@ -135,6 +137,43 @@
         return r.json();
       })
       .then(function(data) { return data.path || ""; });
+  }
+
+  function pickSaveProjectPath() {
+    return fetch("/api/native/pick-save", { method: "POST" })
+      .then(function(r) {
+        if (!r.ok) throw new Error("Native save dialog failed");
+        return r.json();
+      })
+      .then(function(data) { return data.path || ""; });
+  }
+
+  // --- New project (single native Save dialog -> /import) ---
+  function createNewProject() {
+    if (newProjectLink.getAttribute("aria-busy") === "true") return;
+    setMessage("", "");
+    newProjectLink.setAttribute("aria-busy", "true");
+    newProjectLabel.textContent = "Creating...";
+    pickSaveProjectPath()
+      .then(function(path) {
+        if (!path) return;
+        var fileName = basename(path);
+        var name = fileName.replace(/\.ace$/i, "").trim() || "Untitled";
+        pendingRecentPath = path;
+        pendingRecentFromResume = false;
+        htmx.ajax("POST", "/api/project/create", {
+          values: { name: name, path: path, overwrite: "true" },
+          target: "#modal-container",
+          swap: "innerHTML"
+        });
+      })
+      .catch(function() {
+        setMessage("Could not open the save dialog. Try again.", "err");
+      })
+      .finally(function() {
+        newProjectLink.removeAttribute("aria-busy");
+        newProjectLabel.textContent = "New project";
+      });
   }
 
   // --- Open existing ---
@@ -224,6 +263,10 @@
     el.hidden = false;
   }
 
+  newProjectLink.addEventListener("click", function(event) {
+    event.preventDefault();
+    createNewProject();
+  });
   openExistingBtn.addEventListener("click", openExisting);
   document.addEventListener("keydown", function(event) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -242,7 +285,7 @@
       }
     } else if (key === "n") {
       event.preventDefault();
-      window.location.href = "/new-project";
+      createNewProject();
     } else if (key === "o") {
       event.preventDefault();
       openExisting();
@@ -269,7 +312,7 @@
     var pathInfo = evt.detail.pathInfo || {};
     var requestConfig = evt.detail.requestConfig || {};
     var path = pathInfo.requestPath || pathInfo.finalRequestPath || requestConfig.path;
-    if (path !== "/api/project/open") return;
+    if (path !== "/api/project/open" && path !== "/api/project/create") return;
     var xhr = evt.detail.xhr;
     var body = (xhr && xhr.responseText) || "";
     var redirected = getResponseHeader(xhr, "HX-Redirect");

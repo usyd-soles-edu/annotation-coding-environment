@@ -304,7 +304,9 @@ body {
   padding-bottom: 56px;
   background: var(--ace-paper);
 }
-.ace-landing::before {
+.ace-landing::before,
+.ace-task-page::before,
+.ace-wizard::before {
   content: "";
   position: fixed;
   top: 0;
@@ -522,52 +524,26 @@ body {
 .ace-home-tool-link:focus-visible {
   box-shadow: 0 0 0 2px var(--ace-focus);
 }
-#new-project-link .ace-home-kbd {
-  background: #f0f9fe;
-  border-color: #7cc4ec;
-  color: #164e6e;
-}
 #new-project-link:hover,
 #new-project-link:focus-visible {
   background: #eef7fc;
-}
-#new-project-link:hover .ace-home-kbd,
-#new-project-link:focus-visible .ace-home-kbd {
-  background: #ddf0fb;
-  border-color: #56B4E9;
-}
-#open-existing-btn .ace-home-kbd {
-  background: #fefcf0;
-  border-color: #d6c536;
-  color: #4f4600;
 }
 #open-existing-btn:hover,
 #open-existing-btn:focus-visible {
   background: #fcf8df;
 }
-#open-existing-btn:hover .ace-home-kbd,
-#open-existing-btn:focus-visible .ace-home-kbd {
-  background: #f7efb8;
-  border-color: #bfa900;
-}
-.ace-home-tool-link[href="/agreement"] .ace-home-kbd {
-  background: #fef3eb;
-  border-color: #e48e4c;
-  color: #7c3500;
-}
 .ace-home-tool-link[href="/agreement"]:hover,
 .ace-home-tool-link[href="/agreement"]:focus-visible {
   background: #fdf1ea;
 }
-.ace-home-tool-link[href="/agreement"]:hover .ace-home-kbd,
-.ace-home-tool-link[href="/agreement"]:focus-visible .ace-home-kbd {
-  background: #fbe1d0;
-  border-color: #D55E00;
-}
-.ace-home-resume-card .ace-home-kbd {
-  background: #f0f9fe;
-  border-color: #7cc4ec;
-  color: #164e6e;
+.ace-home-action:hover .ace-home-kbd,
+.ace-home-action:focus-visible .ace-home-kbd,
+.ace-home-tool-link:hover .ace-home-kbd,
+.ace-home-tool-link:focus-visible .ace-home-kbd,
+.ace-home-resume-card:hover .ace-home-kbd,
+.ace-home-resume-card:focus-within .ace-home-kbd {
+  background: #dfe2e7;
+  color: var(--ace-ink);
 }
 .ace-home-action:disabled {
   cursor: wait;
@@ -588,20 +564,19 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 26px;
-  height: 26px;
-  padding: 0 7px;
-  border: 1px solid #9ca3af;
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: var(--ace-surface);
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: #eceef1;
   font-family: var(--ace-font-mono);
   font-size: var(--ace-font-size-2xs);
-  font-weight: var(--ace-weight-semibold);
+  font-weight: var(--ace-weight-medium);
   line-height: 1;
-  color: var(--ace-ink);
+  color: var(--ace-ink-muted);
   flex-shrink: 0;
-  transition: background var(--ace-transition), border-color var(--ace-transition);
+  transition: background var(--ace-transition), color var(--ace-transition);
 }
 
 /* Minimal task pages */
@@ -676,6 +651,14 @@ body {
   font-size: var(--ace-font-size-2xs);
   color: var(--ace-ink-muted);
   overflow-wrap: anywhere;
+}
+.ace-task-path-preview:not(:empty) {
+  margin-top: -4px;
+  padding: 8px 12px;
+  border: 1px solid #cfe6f6;
+  border-radius: 6px;
+  background: #f4f9fd;
+  color: #216085;
 }
 .ace-task-message {
   min-height: 1.5em;
@@ -896,9 +879,9 @@ body {
 .ace-import-result-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: var(--ace-space-3);
-  margin-bottom: var(--ace-space-2);
+  margin-bottom: var(--ace-space-3);
 }
 .ace-wizard-crumb {
   font-family: var(--ace-font-sans);
@@ -907,16 +890,49 @@ body {
   color: var(--ace-ink-secondary);
 }
 .ace-wizard-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding: 4px 10px;
+  border: 1px solid #cfe6f6;
+  border-radius: 6px;
+  background: #f4f9fd;
   font-family: var(--ace-font-mono);
   font-size: var(--ace-font-size-2xs);
+  color: #216085;
+}
+.ace-wizard-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #56B4E9;
+  flex-shrink: 0;
+}
+#step-choose,
+#step-existing,
+#step-done {
+  text-align: center;
+}
+#step-choose .ace-route-list {
+  text-align: left;
+}
+.ace-wizard-existing-note {
+  margin: -10px 0 var(--ace-space-4);
+  font-size: var(--ace-font-size-2xs);
   color: var(--ace-ink-muted);
-  border: 0;
-  background: transparent;
-  padding: 0;
+}
+.ace-wizard-escape-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--ace-space-2);
+  margin-top: var(--ace-space-5);
 }
 .ace-wizard-title {
   font-size: var(--ace-font-size-xl);
@@ -932,7 +948,7 @@ body {
   width: 100%;
   font-size: var(--ace-font-size-sm);
   color: var(--ace-ink-muted);
-  text-align: left;
+  text-align: center;
 }
 .ace-wizard-message[data-kind="err"] {
   color: var(--ace-danger);

@@ -87,12 +87,46 @@ def test_landing_project_actions_are_keyboard_named(client):
     assert "Cloud-synced folders" not in resp.text
 
 
-def test_landing_explains_first_project_and_agreement_requirements(client):
+def test_landing_omits_removed_helper_copy(client):
     resp = client.get("/")
     assert resp.status_code == 200
-    assert "Create a project, import source text, then mark passages with codes." in resp.text
-    assert "New to ACE? Choose New project and import your source text." in resp.text
-    assert "Compare coding in two or more coded .ace projects." in resp.text
+    assert "Create a project, import source text, then mark passages with codes." not in resp.text
+    assert "New to ACE? Choose New project and import your source text." not in resp.text
+    assert "Compare coding in two or more coded .ace projects." not in resp.text
+
+
+def test_pick_save_appends_ace_extension(client, monkeypatch):
+    import subprocess
+    from ace.routes import api_project_import
+
+    monkeypatch.setattr(api_project_import.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(
+        api_project_import,
+        "_run_osascript",
+        lambda _script: subprocess.CompletedProcess(
+            args=["osascript"], returncode=0, stdout="/tmp/My Study\n", stderr=""
+        ),
+    )
+    resp = client.post("/api/native/pick-save")
+    assert resp.status_code == 200
+    assert resp.json() == {"path": "/tmp/My Study.ace"}
+
+
+def test_pick_save_cancel_returns_empty_path(client, monkeypatch):
+    import subprocess
+    from ace.routes import api_project_import
+
+    monkeypatch.setattr(api_project_import.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(
+        api_project_import,
+        "_run_osascript",
+        lambda _script: subprocess.CompletedProcess(
+            args=["osascript"], returncode=1, stdout="", stderr="User canceled. (-128)"
+        ),
+    )
+    resp = client.post("/api/native/pick-save")
+    assert resp.status_code == 200
+    assert resp.json() == {"path": ""}
 
 
 def test_new_project_page_is_minimal_and_keyboard_named(client):
