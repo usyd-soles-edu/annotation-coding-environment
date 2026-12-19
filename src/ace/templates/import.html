@@ -19,11 +19,12 @@
   <!-- Step 1: Choose import type -->
   <div class="ace-wizard-step {% if source_count == 0 %}active{% endif %}" id="step-choose"{% if source_count > 0 %} hidden{% endif %}>
     <div class="ace-wizard-screen-top">
-      <span class="ace-wizard-crumb">Import data</span>
       <span class="ace-wizard-pill">{{ project_name }}</span>
     </div>
-    <h1 class="ace-wizard-title" tabindex="-1">Choose your source data</h1>
-    <p class="ace-wizard-hint">ACE can import a table of responses or a folder of individual text files.</p>
+    <h1 class="ace-wizard-title" tabindex="-1">{{ "Add more source data" if source_count > 0 else "Choose your source data" }}</h1>
+    {% if source_count > 0 %}
+    <p class="ace-wizard-existing-note">{{ source_count }} source{{ "s" if source_count != 1 else "" }} already in {{ project_name }}.</p>
+    {% endif %}
     <div class="ace-route-list">
       <button id="import-spreadsheet-button" class="ace-route-row" type="button" onclick="pickAndImportFile()">
         <span>
@@ -40,14 +41,17 @@
         <span aria-hidden="true">&rarr;</span>
       </button>
     </div>
+    {% if source_count > 0 %}
+    <div class="ace-wizard-escape-row">
+      <button class="ace-btn" type="button" onclick="showStep('step-existing')">&larr; Back to summary</button>
+      <a href="/code" class="ace-btn">Done adding sources &mdash; start coding &rarr;</a>
+    </div>
+    {% endif %}
     <div class="ace-import-progress" id="import-preview-progress" hidden>
       <label for="import-preview-progress-bar">Reading spreadsheet</label>
       <progress id="import-preview-progress-bar"></progress>
       <p data-import-preview-progress-text role="status" aria-live="polite">Scanning rows…</p>
       <button class="ace-btn" type="button" data-import-preview-cancel>Cancel preview</button>
-    </div>
-    <div class="ace-import-actions ace-import-actions--secondary">
-      <a class="ace-wizard-link ace-wizard-link--inline" href="/">Back to home</a>
     </div>
   </div>
 
@@ -65,6 +69,27 @@
   var importPreviewSequence = 0;
 (function() {
   "use strict";
+
+  var existingSourceCount = {{ source_count | default(0) }};
+
+  function injectSkipToCodeLink(container) {
+    if (!container || existingSourceCount <= 0) return;
+    if (container.querySelector("[data-skip-to-code]")) return;
+    var backBtn = container.querySelector("[data-import-back], .ace-folder-preview-footer .ace-btn, .ace-wizard-actions .ace-btn");
+    if (!backBtn || !backBtn.parentNode) return;
+    var link = document.createElement("a");
+    link.href = "/code";
+    link.className = "ace-btn";
+    link.setAttribute("data-skip-to-code", "");
+    link.textContent = "Start coding anyway \u2192";
+    backBtn.parentNode.insertBefore(link, backBtn);
+  }
+
+  document.addEventListener("htmx:afterSwap", function(evt) {
+    if (evt.detail.target && evt.detail.target.id === "step-columns") {
+      injectSkipToCodeLink(evt.detail.target);
+    }
+  });
 
   function setImportMessage(text, kind) {
     var message = document.getElementById("import-message");
@@ -150,6 +175,7 @@
     });
     var step = document.getElementById(id);
     if (!step) return;
+    if (id === "step-columns") injectSkipToCodeLink(step);
     setImportMessage("", "");
     var title = step.querySelector(".ace-wizard-title, .ace-wizard-count, .ace-folder-preview-title, .ace-import-result-count");
     if (title) {
@@ -227,6 +253,7 @@
         if (!target) throw new Error("Import failed. Try again.");
         target.innerHTML = html;
         if (window.htmx && typeof htmx.process === "function") htmx.process(target);
+        if (target.id === "step-columns") injectSkipToCodeLink(target);
       });
     });
   }
@@ -468,6 +495,7 @@
           var target = document.getElementById("step-columns");
           target.innerHTML = result.html;
           htmx.process(target);
+          injectSkipToCodeLink(target);
           showStep("step-columns");
         }).catch(function() {
           if (activePreviewToken !== previewToken) return;
@@ -532,6 +560,11 @@
         setImportMessage(pickerErrorMessage(error, "Could not open the folder picker."), "err");
       });
   };
+
+  var ambient = document.getElementById("ace-statusbar-ambient");
+  if (ambient) {
+    ambient.textContent = {{ ("Import \u00b7 " ~ project_name ~ " \u00b7 Esc Home") | tojson }};
+  }
 })();
 </script>
 {% endblock %}

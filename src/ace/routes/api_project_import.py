@@ -255,6 +255,7 @@ from ace.routes.api_support import (
     _tk_pick_file,
     _tk_pick_files,
     _tk_pick_folder,
+    _tk_pick_save_file,
     _with_headers,
     logger,
 )
@@ -289,6 +290,33 @@ async def pick_folder():
     else:
         path = await asyncio.to_thread(_tk_pick_folder)
     return JSONResponse({"path": path})
+
+
+@router.post("/native/pick-save")
+async def pick_save_file():
+    """Open a native Save dialog for creating a new .ace project file."""
+    if platform.system() == "Darwin":
+        script = (
+            'POSIX path of (choose file name with prompt '
+            '"Create ACE project" default name "Untitled.ace")'
+        )
+        result = await asyncio.to_thread(_run_osascript, script)
+        if result.returncode != 0:
+            if "(-128)" in result.stderr:
+                return JSONResponse({"path": "", "confirmed_overwrite": False})
+            logger.warning("Native save dialog failed (exit code %s)", result.returncode)
+            return JSONResponse({"path": "", "confirmed_overwrite": False}, status_code=503)
+        path = result.stdout.strip()
+    else:
+        path = await asyncio.to_thread(_tk_pick_save_file, "Untitled.ace")
+    raw_path = path
+    if path:
+        if path.lower().endswith(".ace"):
+            path = f"{path[:-4]}.ace"
+        else:
+            path = f"{path}.ace"
+    confirmed_overwrite = bool(path and path == raw_path)
+    return JSONResponse({"path": path, "confirmed_overwrite": confirmed_overwrite})
 
 
 @router.post("/native/pick-files")

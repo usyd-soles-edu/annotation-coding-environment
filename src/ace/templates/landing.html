@@ -8,9 +8,9 @@
 
     <!-- Logo -->
     <div class="ace-home-logo">
-      <img src="/static/logo-light.svg" alt="ACE" width="140" height="60">
-      <p class="ace-home-subtitle">Annotation Coding Environment</p>
-      <p class="ace-home-description">Create a project, import source text, then mark passages with codes.</p>
+      <img src="/static/logo-light.svg" alt="ACE" width="128" height="55">
+      <h1 class="ace-home-subtitle">Annotation Coding Environment</h1>
+      <p class="ace-home-version">v{{ version }}</p>
     </div>
 
     <!-- Quick resume (conditional, rendered by JS) -->
@@ -24,12 +24,13 @@
       <a id="new-project-link" class="ace-home-action"
          href="/new-project" aria-keyshortcuts="n" title="New project">
         <span class="ace-home-action-label">New project</span>
+        <kbd class="ace-home-kbd" aria-hidden="true">n</kbd>
       </a>
       <button id="open-existing-btn" class="ace-home-action"
               type="button" aria-keyshortcuts="o" title="Open project">
         <span class="ace-home-action-label">Open project</span>
+        <kbd class="ace-home-kbd" aria-hidden="true">o</kbd>
       </button>
-      <p class="ace-home-action-hint">New to ACE? Choose New project and import your source text.</p>
     </nav>
 
     <p id="ace-home-message" class="ace-home-message" role="status" aria-live="polite"></p>
@@ -40,30 +41,54 @@
       <h2 id="tools-title" class="ace-home-section-title">Tools</h2>
       <a class="ace-home-tool-link" href="/agreement" aria-keyshortcuts="a">
         <span class="ace-home-tool-label">Inter-coder agreement</span>
+        <kbd class="ace-home-kbd" aria-hidden="true">a</kbd>
       </a>
-      <p class="ace-home-tool-hint">Compare coding in two or more coded .ace projects.</p>
-      <a class="ace-home-tool-link"
+      <a class="ace-home-tool-link ace-home-tool-link--external"
          href="https://usyd-soles-edu.github.io/annotation-coding-environment/"
          target="_blank"
          rel="noopener noreferrer"
          aria-label="User guide, opens in a new tab"
          title="User guide opens in a new tab">
         <span class="ace-home-tool-label">User guide</span>
+        <svg class="ace-home-row-external" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 11L11 5M6.5 5H11v4.5"/>
+        </svg>
       </a>
     </section>
 
-    <div id="ace-home-shortcuts" class="ace-home-shortcuts">
-      <span class="ace-home-shortcuts-title">Shortcuts</span>
-      <span class="ace-home-shortcuts-strip">
-        <span class="ace-home-shortcut-pair"><kbd>n</kbd><span>New</span></span>
-        <span class="ace-home-shortcut-pair"><kbd>o</kbd><span>Open</span></span>
-        <span class="ace-home-shortcut-pair"><kbd>a</kbd><span>Agreement</span></span>
-      </span>
-    </div>
-
     <div id="modal-container"></div>
   </div>
+  <footer class="ace-home-footer">
+    <span>Developed at The University of Sydney</span>
+    <span class="ace-home-footer-sep" aria-hidden="true">·</span>
+    <a href="https://github.com/usyd-soles-edu/annotation-coding-environment/blob/main/LICENSE"
+       target="_blank"
+       rel="noopener noreferrer">MIT License</a>
+    <span class="ace-home-footer-sep" aria-hidden="true">·</span>
+    <a href="https://github.com/usyd-soles-edu/annotation-coding-environment"
+       target="_blank"
+       rel="noopener noreferrer">GitHub</a>
+  </footer>
 </main>
+
+<div id="ace-drop-overlay" class="ace-drop-overlay" hidden aria-hidden="true">
+  <div class="ace-drop-overlay-inner">
+    <p class="ace-drop-overlay-title">Drop .ace file to open</p>
+  </div>
+</div>
+
+<dialog id="ace-drop-dialog" class="ace-dialog ace-drop-dialog" aria-labelledby="ace-drop-dialog-title">
+  <div class="ace-dialog-body">
+    <h2 id="ace-drop-dialog-title" class="ace-drop-dialog-title">Open dropped project</h2>
+    <p id="ace-drop-dialog-copy" class="ace-drop-dialog-copy"></p>
+    <p id="ace-drop-dialog-path" class="ace-drop-dialog-path" hidden></p>
+    <div class="ace-drop-dialog-actions">
+      <button id="ace-drop-confirm-btn" class="ace-btn ace-btn--primary" type="button" hidden>Open this file</button>
+      <button id="ace-drop-pick-btn" class="ace-btn ace-btn--primary" type="button">Choose file…</button>
+      <button id="ace-drop-cancel-btn" class="ace-btn" type="button">Cancel</button>
+    </div>
+  </div>
+</dialog>
 {% endblock %}
 
 {% block scripts %}
@@ -73,7 +98,10 @@
 
   var pendingRecentPath = "";
   var pendingRecentFromResume = false;
+  var pendingCreate = null;
 
+  var newProjectLink = document.getElementById("new-project-link");
+  var newProjectLabel = newProjectLink.querySelector(".ace-home-action-label");
   var openExistingBtn = document.getElementById("open-existing-btn");
   var openExistingLabel = openExistingBtn.querySelector(".ace-home-action-label");
   var message = document.getElementById("ace-home-message");
@@ -121,6 +149,65 @@
         return r.json();
       })
       .then(function(data) { return data.path || ""; });
+  }
+
+  function pickSaveProjectPath() {
+    return fetch("/api/native/pick-save", { method: "POST" })
+      .then(function(r) {
+        if (!r.ok) throw new Error("Native save dialog failed");
+        return r.json();
+      })
+      .then(function(data) {
+        return {
+          path: data.path || "",
+          confirmedOverwrite: data.confirmed_overwrite === true
+        };
+      });
+  }
+
+  function submitProjectCreate(name, path, overwrite) {
+    pendingRecentPath = path;
+    pendingRecentFromResume = false;
+    pendingCreate = { name: name, path: path };
+    htmx.ajax("POST", "/api/project/create", {
+      values: { name: name, path: path, overwrite: overwrite ? "true" : "false" },
+      target: "#modal-container",
+      swap: "innerHTML"
+    });
+  }
+
+  window._aceConfirmOverwrite = function() {
+    if (!pendingCreate) return;
+    submitProjectCreate(pendingCreate.name, pendingCreate.path, true);
+  };
+
+  window._aceChooseAnotherFolder = function() {
+    pendingCreate = null;
+    pendingRecentPath = "";
+    modal.innerHTML = "";
+    createNewProject();
+  };
+
+  // --- New project (single native Save dialog -> /import) ---
+  function createNewProject() {
+    if (newProjectLink.getAttribute("aria-busy") === "true") return;
+    setMessage("", "");
+    newProjectLink.setAttribute("aria-busy", "true");
+    newProjectLabel.textContent = "Creating...";
+    pickSaveProjectPath()
+      .then(function(selection) {
+        if (!selection.path) return;
+        var fileName = basename(selection.path);
+        var name = fileName.replace(/\.ace$/i, "").trim() || "Untitled";
+        submitProjectCreate(name, selection.path, selection.confirmedOverwrite);
+      })
+      .catch(function() {
+        setMessage("Could not open the save dialog. Try again.", "err");
+      })
+      .finally(function() {
+        newProjectLink.removeAttribute("aria-busy");
+        newProjectLabel.textContent = "New project";
+      });
   }
 
   // --- Open existing ---
@@ -186,23 +273,20 @@
     var el = document.getElementById("resume-link");
     if (!list.length) {
       el.hidden = true;
-      document.getElementById("ace-home-shortcuts").innerHTML =
-        '<span class="ace-home-shortcuts-title">Shortcuts</span>' +
-        '<span class="ace-home-shortcuts-strip">' +
-          '<span class="ace-home-shortcut-pair"><kbd>n</kbd><span>New</span></span>' +
-          '<span class="ace-home-shortcut-pair"><kbd>o</kbd><span>Open</span></span>' +
-          '<span class="ace-home-shortcut-pair"><kbd>a</kbd><span>Agreement</span></span>' +
-        '</span>';
+      el.innerHTML = "";
       return;
     }
-    var parts = list[0].path.split("/");
-    var filename = parts.pop();
     var path = list[0].path;
-    el.innerHTML = '<h2 class="ace-home-section-title">Quick resume</h2>' +
-      '<span class="ace-home-resume-line">' +
-        '<a id="resume-project-link" class="ace-home-resume-link" href="#" aria-keyshortcuts="r">' + escapeHtml(filename) + '</a>' +
+    var parts = path.split(/[\\/]/);
+    var filename = parts.pop() || path;
+    el.innerHTML =
+      '<div class="ace-home-resume-card" title="' + escapeHtml(path) + '">' +
+        '<span class="ace-home-resume-dot" aria-hidden="true"></span>' +
+        '<span class="ace-home-resume-label">Resume</span>' +
+        '<a id="resume-project-link" class="ace-home-resume-link" href="#" aria-keyshortcuts="r" title="' + escapeHtml(path) + '">' + escapeHtml(filename) + '</a>' +
+        '<kbd class="ace-home-kbd" aria-hidden="true">r</kbd>' +
         '<button id="resume-clear-btn" class="ace-home-resume-close" type="button" title="Clear quick resume" aria-label="Clear quick resume">\u00d7</button>' +
-      '</span>';
+      '</div>';
     el.querySelector("#resume-project-link").addEventListener("click", function(event) {
       event.preventDefault();
       openProject(path, { fromResume: true });
@@ -211,16 +295,12 @@
       clearResume();
     });
     el.hidden = false;
-    document.getElementById("ace-home-shortcuts").innerHTML =
-      '<span class="ace-home-shortcuts-title">Shortcuts</span>' +
-      '<span class="ace-home-shortcuts-strip">' +
-        '<span class="ace-home-shortcut-pair"><kbd>r</kbd><span>Resume</span></span>' +
-        '<span class="ace-home-shortcut-pair"><kbd>n</kbd><span>New</span></span>' +
-        '<span class="ace-home-shortcut-pair"><kbd>o</kbd><span>Open</span></span>' +
-        '<span class="ace-home-shortcut-pair"><kbd>a</kbd><span>Agreement</span></span>' +
-      '</span>';
   }
 
+  newProjectLink.addEventListener("click", function(event) {
+    event.preventDefault();
+    createNewProject();
+  });
   openExistingBtn.addEventListener("click", openExisting);
   document.addEventListener("keydown", function(event) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -239,7 +319,7 @@
       }
     } else if (key === "n") {
       event.preventDefault();
-      window.location.href = "/new-project";
+      createNewProject();
     } else if (key === "o") {
       event.preventDefault();
       openExisting();
@@ -266,7 +346,7 @@
     var pathInfo = evt.detail.pathInfo || {};
     var requestConfig = evt.detail.requestConfig || {};
     var path = pathInfo.requestPath || pathInfo.finalRequestPath || requestConfig.path;
-    if (path !== "/api/project/open") return;
+    if (path !== "/api/project/open" && path !== "/api/project/create") return;
     var xhr = evt.detail.xhr;
     var body = (xhr && xhr.responseText) || "";
     var redirected = getResponseHeader(xhr, "HX-Redirect");
@@ -280,6 +360,7 @@
       }
       pendingRecentPath = "";
       pendingRecentFromResume = false;
+      pendingCreate = null;
       return;
     }
     if (is2xx && redirected && pendingRecentPath) {
@@ -288,13 +369,159 @@
     if (redirected) {
       pendingRecentPath = "";
       pendingRecentFromResume = false;
+      pendingCreate = null;
       setMessage("", "");
+    } else if (path === "/api/project/create" && body.indexOf("project-overwrite-dialog") === -1) {
+      pendingCreate = null;
     }
+  });
+
+  // --- Drag-and-drop (.ace header check + guided fallback) ---
+  var dropOverlay = document.getElementById("ace-drop-overlay");
+  var dropDialog = document.getElementById("ace-drop-dialog");
+  var dropTitle = document.getElementById("ace-drop-dialog-title");
+  var dropCopy = document.getElementById("ace-drop-dialog-copy");
+  var dropPathEl = document.getElementById("ace-drop-dialog-path");
+  var dropConfirmBtn = document.getElementById("ace-drop-confirm-btn");
+  var dropPickBtn = document.getElementById("ace-drop-pick-btn");
+  var dropCancelBtn = document.getElementById("ace-drop-cancel-btn");
+  var dragDepth = 0;
+  var matchedDropPath = "";
+
+  function isFileDrag(event) {
+    var types = event.dataTransfer && event.dataTransfer.types;
+    if (!types) return false;
+    return Array.from(types).indexOf("Files") !== -1;
+  }
+
+  function setDropOverlayVisible(visible) {
+    if (!dropOverlay) return;
+    dropOverlay.hidden = !visible;
+    dropOverlay.setAttribute("aria-hidden", visible ? "false" : "true");
+  }
+
+  function hasAceHeader(buffer) {
+    if (!buffer || buffer.byteLength < 72) return false;
+    var view = new DataView(buffer);
+    var magic = "SQLite format 3\u0000";
+    for (var i = 0; i < magic.length; i++) {
+      if (view.getUint8(i) !== magic.charCodeAt(i)) return false;
+    }
+    return view.getUint32(68, false) === 0x41434500;
+  }
+
+  function basename(filePath) {
+    var parts = String(filePath || "").split(/[\\/]/);
+    return parts.pop() || "";
+  }
+
+  function showDropDialog(fileName, recentPath) {
+    matchedDropPath = recentPath || "";
+    if (matchedDropPath) {
+      dropTitle.textContent = "Open " + fileName + "?";
+      dropCopy.textContent = "Browsers hide file locations. Confirm if this is your recent project:";
+      dropPathEl.textContent = matchedDropPath;
+      dropPathEl.hidden = false;
+      dropConfirmBtn.hidden = false;
+      dropPickBtn.classList.remove("ace-btn--primary");
+    } else {
+      dropTitle.textContent = "Open " + fileName;
+      dropCopy.textContent =
+        "Browsers hide file locations, so ACE can\u2019t save changes back to a dropped file. " +
+        "Choose the file below to open it directly, or double-click any .ace file in Finder or Explorer.";
+      dropPathEl.textContent = "";
+      dropPathEl.hidden = true;
+      dropConfirmBtn.hidden = true;
+      dropPickBtn.classList.add("ace-btn--primary");
+    }
+    if (typeof dropDialog.showModal === "function") {
+      if (!dropDialog.open) dropDialog.showModal();
+    } else {
+      dropDialog.setAttribute("open", "");
+    }
+  }
+
+  function closeDropDialog() {
+    if (dropDialog.open && typeof dropDialog.close === "function") {
+      dropDialog.close();
+    } else {
+      dropDialog.removeAttribute("open");
+    }
+    matchedDropPath = "";
+  }
+
+  dropConfirmBtn.addEventListener("click", function() {
+    var targetPath = matchedDropPath;
+    closeDropDialog();
+    if (targetPath) openProject(targetPath, { fromResume: true });
+  });
+  dropPickBtn.addEventListener("click", function() {
+    closeDropDialog();
+    openExisting();
+  });
+  dropCancelBtn.addEventListener("click", closeDropDialog);
+  dropDialog.addEventListener("click", function(event) {
+    if (event.target === dropDialog) closeDropDialog();
+  });
+
+  window.addEventListener("dragenter", function(event) {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    setDropOverlayVisible(true);
+  });
+
+  window.addEventListener("dragover", function(event) {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    setDropOverlayVisible(true);
+  });
+
+  window.addEventListener("dragleave", function(event) {
+    if (!isFileDrag(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDropOverlayVisible(false);
+  });
+
+  window.addEventListener("drop", function(event) {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    setDropOverlayVisible(false);
+    setMessage("", "");
+
+    var files = event.dataTransfer && event.dataTransfer.files;
+    if (!files || !files.length) return;
+    if (files.length > 1) {
+      setMessage("Drop a single .ace file at a time.", "err");
+      return;
+    }
+
+    var file = files[0];
+    file.slice(0, 72).arrayBuffer()
+      .then(function(buffer) {
+        if (!hasAceHeader(buffer)) {
+          setMessage("That doesn\u2019t look like a valid .ace project file.", "err");
+          return;
+        }
+        var recent = getRecent();
+        var recentPath = recent.length ? recent[0].path : "";
+        var matchesRecent = recentPath && basename(recentPath) === file.name;
+        showDropDialog(file.name, matchesRecent ? recentPath : "");
+      })
+      .catch(function() {
+        setMessage("Could not read that file. Try Open project instead.", "err");
+      });
   });
 
   // --- Init ---
   window.addEventListener("ace:recents-changed", renderResume);
   Promise.resolve(window.ACE_RECENTS && window.ACE_RECENTS.ready).then(renderResume);
+  var ambient = document.getElementById("ace-statusbar-ambient");
+  if (ambient) {
+    ambient.textContent = "\u2191\u2193 Navigate \u00b7 Enter Select \u00b7 Local .ace files";
+  }
 })();
 </script>
 {% endblock %}

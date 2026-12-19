@@ -51,12 +51,6 @@ def test_open_project_picker_failure_and_cancel(engine):
             try:
                 page = browser.new_page()
                 page.goto(base + "/")
-                for selector in (
-                    ".ace-home-description",
-                    ".ace-home-action-hint",
-                    ".ace-home-tool-hint",
-                ):
-                    assert page.locator(selector).is_visible()
                 page.set_viewport_size({"width": 320, "height": 568})
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= window.innerWidth"
@@ -79,6 +73,45 @@ def test_open_project_picker_failure_and_cancel(engine):
                 page.locator("#open-existing-btn").click()
                 page.wait_for_function("!document.querySelector('#open-existing-btn').disabled")
                 assert message.text_content() == ""
+                assert page.url == base + "/"
+
+                def dispatch_drop(name, header_bytes):
+                    page.evaluate(
+                        """([name, bytes]) => {
+                          const dt = new DataTransfer();
+                          const file = new File([new Uint8Array(bytes)], name);
+                          dt.items.add(file);
+                          window.dispatchEvent(new DragEvent('drop', {
+                            bubbles: true, cancelable: true, dataTransfer: dt,
+                          }));
+                        }""",
+                        [name, list(header_bytes)],
+                    )
+
+                dispatch_drop("notes.txt", b"hello world")
+                page.wait_for_function(
+                    "document.querySelector('#ace-home-message')?.textContent?.includes('valid .ace')"
+                )
+                assert message.get_attribute("data-kind") == "err"
+
+                ace_header = bytearray(72)
+                ace_header[0:16] = b"SQLite format 3\x00"
+                ace_header[68:72] = (0x41434500).to_bytes(4, "big")
+
+                dispatch_drop("study.ace", ace_header)
+                page.locator("#ace-drop-dialog[open]").wait_for()
+                assert page.locator("#ace-drop-confirm-btn").is_hidden()
+                assert page.locator("#ace-drop-pick-btn").is_visible()
+                page.locator("#ace-drop-cancel-btn").click()
+
+                page.evaluate(
+                    "() => window.ACE_RECENTS.add('/Users/test/study.ace')"
+                )
+                dispatch_drop("study.ace", ace_header)
+                page.locator("#ace-drop-dialog[open]").wait_for()
+                assert page.locator("#ace-drop-confirm-btn").is_visible()
+                assert page.locator("#ace-drop-dialog-path").text_content() == "/Users/test/study.ace"
+                page.locator("#ace-drop-cancel-btn").click()
                 assert page.url == base + "/"
             finally:
                 browser.close()
