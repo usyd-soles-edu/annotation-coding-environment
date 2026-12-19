@@ -102,14 +102,17 @@ async def create_code(
         return _oob_status("Code name cannot be empty.")
 
     with _project_db(request) as conn:
-        # Count active *codes* only — folders share the table but are not
+        # Inspect active *codes* only — folders share the table but are not
         # part of the palette sequence, so including them would shift the
         # colour assigned to a fresh code based on how many folders exist.
-        existing_count = conn.execute(
-            "SELECT COUNT(*) FROM codebook_code "
-            "WHERE deleted_at IS NULL AND kind = 'code'"
-        ).fetchone()[0]
-        colour = next_colour(existing_count)
+        used_colours = [
+            row["colour"]
+            for row in conn.execute(
+                "SELECT colour FROM codebook_code "
+                "WHERE deleted_at IS NULL AND kind = 'code'"
+            ).fetchall()
+        ]
+        colour = next_colour(len(used_colours), used_colours)
         pid = parent_id.strip() if parent_id else None
         try:
             new_code_id = add_code(conn, name, colour, parent_id=pid or None)

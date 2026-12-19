@@ -68,6 +68,22 @@ def test_next_colour_cycles_at_36():
     assert next_colour(35) == next_colour(71)
 
 
+def test_next_colour_interleaves_hue_families():
+    label_by_hex = {hex_val.upper(): label for hex_val, label in COLOUR_PALETTE}
+    first_nine = [label_by_hex[next_colour(i).upper()].rsplit(" ", 1)[0] for i in range(9)]
+    assert len(set(first_nine)) == 9
+    assert first_nine[:4] == ["Blue", "Orange", "Teal", "Pink"]
+
+
+def test_next_colour_skips_used_colours():
+    first = next_colour(0)
+    second = next_colour(1)
+    assert next_colour(0, used_colours=[first]) == second
+    assert next_colour(1, used_colours=[first.lower()]) == second
+    all_used = [hex_val for hex_val, _label in COLOUR_PALETTE]
+    assert next_colour(3, used_colours=all_used) == next_colour(3)
+
+
 def test_frontend_colour_swatch_palette_comes_from_page_data():
     bridge_js = Path("src/ace/static/js/bridge.js").read_text(encoding="utf-8")
     coding_html = Path("src/ace/templates/coding.html").read_text(encoding="utf-8")

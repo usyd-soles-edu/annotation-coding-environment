@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,10 +63,50 @@ def _load_colour_palette() -> list[tuple[str, str]]:
 
 COLOUR_PALETTE = _load_colour_palette()
 
+_ASSIGNMENT_FAMILY_ORDER = (
+    "Blue", "Orange", "Teal", "Pink", "Olive", "Purple", "Red", "Green", "Neutral",
+)
+_ASSIGNMENT_SHADE_ORDER = (2, 1, 3, 0)  # vivid mid-bright (3), then 2, 4, 1
 
-def next_colour(existing_count: int) -> str:
-    """Return the next colour from the palette, cycling if needed."""
-    return COLOUR_PALETTE[existing_count % len(COLOUR_PALETTE)][0]
+
+def _build_colour_assignment_order(palette: list[tuple[str, str]]) -> list[str]:
+    by_family: dict[str, list[str]] = {}
+    for hex_val, label in palette:
+        family = label.rsplit(" ", 1)[0]
+        by_family.setdefault(family, []).append(hex_val)
+    order: list[str] = []
+    for shade_idx in _ASSIGNMENT_SHADE_ORDER:
+        for family in _ASSIGNMENT_FAMILY_ORDER:
+            shades = by_family.get(family, [])
+            if shade_idx < len(shades):
+                order.append(shades[shade_idx])
+    # Fallback safeguard if code_palette.json ever adds a new family/shade
+    seen = {h.upper() for h in order}
+    for hex_val, _label in palette:
+        if hex_val.upper() not in seen:
+            order.append(hex_val)
+            seen.add(hex_val.upper())
+    return order
+
+
+COLOUR_ASSIGNMENT_ORDER = _build_colour_assignment_order(COLOUR_PALETTE)
+
+
+def next_colour(
+    existing_count: int,
+    used_colours: Collection[str] | None = None,
+) -> str:
+    """Return the next distinct colour from the interleaved assignment order.
+
+    When ``used_colours`` is supplied, skip colours already assigned to active
+    codes so deleting a code doesn't cause the next created code to collide.
+    """
+    if used_colours is not None:
+        used = {c.upper() for c in used_colours if c}
+        for candidate in COLOUR_ASSIGNMENT_ORDER:
+            if candidate.upper() not in used:
+                return candidate
+    return COLOUR_ASSIGNMENT_ORDER[existing_count % len(COLOUR_ASSIGNMENT_ORDER)]
 
 
 def code_name(conn: sqlite3.Connection, code_id: str) -> str:

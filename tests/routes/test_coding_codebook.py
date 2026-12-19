@@ -2143,13 +2143,22 @@ def test_create_code_palette_unaffected_by_folder_count(client_with_codes):
     when the second one has extra folders sitting between them.
     """
     from ace.db.connection import open_project
-    from ace.models.codebook import COLOUR_PALETTE
+    from ace.models.codebook import next_colour
 
     client, _coder, _a, _b, db_path = client_with_codes
 
-    # Baseline: two codes already exist (Theme A, Theme B). Next palette
-    # slot for a freshly-created code should be index 2.
-    expected_colour = COLOUR_PALETTE[2][0]
+    conn = open_project(db_path)
+    try:
+        existing_colours = [
+            r["colour"]
+            for r in conn.execute(
+                "SELECT colour FROM codebook_code WHERE deleted_at IS NULL AND kind = 'code'"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+    expected_colour = next_colour(len(existing_colours), existing_colours)
 
     r = client.post("/api/codes", data={"name": "Charlie", "current_index": 0})
     assert r.status_code == 200
@@ -2164,12 +2173,13 @@ def test_create_code_palette_unaffected_by_folder_count(client_with_codes):
     assert row["colour"].upper() == expected_colour.upper()
 
     # Create a folder, then a fourth code. With folders included in the
-    # palette index (the bug), the colour would shift by one. The fix
-    # filters `kind = 'code'`, so the next colour stays at palette[3].
+    # palette lookup (the bug), the colour would shift. Filtering
+    # `kind = 'code'` keeps the sequence independent of folders.
     r = client.post("/api/codes/folder", data={"name": "Themes", "current_index": 0})
     assert r.status_code == 200
 
-    expected_after_folder = COLOUR_PALETTE[3][0]
+    colours_with_charlie = [*existing_colours, row["colour"]]
+    expected_after_folder = next_colour(len(colours_with_charlie), colours_with_charlie)
     r = client.post("/api/codes", data={"name": "Delta", "current_index": 0})
     assert r.status_code == 200
 
