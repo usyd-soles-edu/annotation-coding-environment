@@ -1763,7 +1763,12 @@ def _render_codebook_import_mapping_preview(ledger: dict, limit: int = 5) -> str
     parts = []
     for row in rows:
         name = row["name"] or "(blank)"
-        folder = row.get("group_name") or "No folder/group"
+        folder_path = row.get("folder_path")
+        folder = (
+            " \u203a ".join(folder_path)
+            if folder_path
+            else (row.get("group_name") or "No folder/group")
+        )
         definition = row.get("definition") or "No definition"
         colour = row.get("colour") or "No colour"
         reason = row.get("reason") or (
@@ -1798,7 +1803,12 @@ def _render_codebook_import_review(ledger: dict, limit: int = 12) -> str:
     for row in rows:
         marker = _codebook_import_status_label(row)
         name = row["name"] or f'Row {row["row_number"]}'
-        folder = row.get("group_name") or "root"
+        folder_path = row.get("folder_path")
+        folder = (
+            " \u203a ".join(folder_path)
+            if folder_path
+            else (row.get("group_name") or "root")
+        )
         note = row.get("reason") or f'row {row["row_number"]}'
         parts.append(
             f'<div class="ace-codebook-import-review-row ace-codebook-import-review-row--{html.escape(row["status"])}">'

@@ -984,3 +984,134 @@ def test_codebook_csv_round_trips_153k_definition_and_translates_csv_error(
     monkeypatch.setattr(codebook_mod.csv, "DictReader", RaisingReader)
     with pytest.raises(ValueError, match="maximum supported field size"):
         codebook_mod.inspect_codebook_csv(csv_path)
+
+
+def test_export_reimport_nested_folders_preserves_hierarchy_and_punctuation(tmp_path):
+    """Issue #364: nested folders round-trip cleanly via folder_path JSON array."""
+    from ace.models.codebook import export_codebook_to_csv
+
+    src_db = tmp_path / "src.ace"
+    src_conn = create_project(src_db, "Source")
+    outer = add_folder(src_conn, 'Outer / \\ > , "A"')
+    inner = add_folder(src_conn, "Inner", parent_id=outer)
+    add_code(
+        src_conn,
+        "Theme",
+        "#336699",
+        parent_id=inner,
+        definition="Line 1,\nLine 2 \"quoted\".",
+    )
+    add_code(src_conn, "RootCode", "#993366")
+
+    csv_path = tmp_path / "nested.csv"
+    assert export_codebook_to_csv(src_conn, csv_path) == 2
+    src_conn.close()
+
+    dst_db = tmp_path / "dst.ace"
+    dst_conn = create_project(dst_db, "Dest")
+    try:
+        assert import_codebook_from_csv(dst_conn, csv_path) == 2
+        rows = {
+            r["name"]: r
+            for r in dst_conn.execute(
+                "SELECT id, name, kind, parent_id, definition FROM codebook_code "
+                "WHERE deleted_at IS NULL"
+            ).fetchall()
+        }
+        assert set(rows) == {'Outer / \\ > , "A"', "Inner", "Theme", "RootCode"}
+        assert rows['Outer / \\ > , "A"']["parent_id"] is None
+        assert rows["Inner"]["parent_id"] == rows['Outer / \\ > , "A"']["id"]
+        assert rows["Theme"]["parent_id"] == rows["Inner"]["id"]
+        assert rows["Theme"]["definition"] == 'Line 1,\nLine 2 "quoted".'
+        assert rows["RootCode"]["parent_id"] is None
+    finally:
+        dst_conn.close()
+
+
+def test_export_flat_codebook_omits_folder_path_column(tmp_path):
+    from ace.models.codebook import export_codebook_to_csv
+
+    conn = create_project(tmp_path / "flat.ace", "Flat")
+    folder = add_folder(conn, "Top")
+    add_code(conn, "Theme", "#336699", parent_id=folder)
+    csv_path = tmp_path / "flat.csv"
+    try:
+        export_codebook_to_csv(conn, csv_path)
+        header = csv_path.read_text(encoding="utf-8").splitlines()[0]
+        assert header == "name,group,definition,colour"
+    finally:
+        conn.close()
+
+
+def test_codebook_csv_plain_group_not_json_parsed_and_invalid_folder_path_skipped(tmp_path):
+    from ace.models.codebook import preview_codebook_csv_ledger
+
+    conn = create_project(tmp_path / "plain.ace", "Plain")
+    try:
+        plain_csv = tmp_path / "plain.csv"
+        plain_csv.write_text('name,group\nTheme,"[""foo""]"\nOther,A / B\n', encoding="utf-8")
+        ledger = preview_codebook_csv_ledger(conn, plain_csv)
+        assert [r["folder_path"] for r in ledger["importable"]] == [['["foo"]'], ["A / B"]]
+
+        bad_csv = tmp_path / "bad.csv"
+        bad_csv.write_text(
+            'name,folder_path\n'
+            'BadJson,not-json\n'
+            'Repeat,"[""A"",""A""]"\n'
+            'BlankSeg,"[""A"","" ""]"\n'
+            'Valid,"[""Outer"",""Inner""]"\n',
+            encoding="utf-8",
+        )
+        bad_ledger = preview_codebook_csv_ledger(conn, bad_csv)
+        statuses = {r["name"]: (r["status"], r["reason"]) for r in bad_ledger["rows"]}
+        assert statuses["BadJson"] == ("skipped", "invalid folder path")
+        assert statuses["Repeat"] == ("skipped", "invalid folder path")
+        assert statuses["BlankSeg"] == ("skipped", "invalid folder path")
+        assert statuses["Valid"][0] == "new"
+    finally:
+        conn.close()
+
+
+def test_nested_import_reuses_existing_folder_without_reparenting_and_survives_undo_redo(tmp_path):
+    from ace.models.codebook import import_selected_codes
+    from ace.services.undo import UndoManager
+
+    conn = create_project(tmp_path / "existing.ace", "Existing")
+    try:
+        # Existing folder under Other stays under Other when referenced by another path.
+        other = add_folder(conn, "Other")
+        existing_inner = add_folder(conn, "ExistingInner", parent_id=other)
+        result_reuse = import_selected_codes(conn, [{
+            "name": "ReusedTheme",
+            "colour": "#336699",
+            "folder_path": ["NewOuter", "ExistingInner"],
+        }])
+        assert result_reuse.code_ids
+        inner_parent = conn.execute(
+            "SELECT parent_id FROM codebook_code WHERE id = ?", (existing_inner,)
+        ).fetchone()["parent_id"]
+        assert inner_parent == other
+
+        # Undo -> Redo preserves freshly imported nested folder hierarchy.
+        mgr = UndoManager()
+        result_nested = import_selected_codes(conn, [{
+            "name": "NestedTheme",
+            "colour": "#993366",
+            "folder_path": ["FreshOuter", "FreshInner"],
+        }])
+        mgr.record_codebook_import(
+            result_nested.code_ids, result_nested.created_folder_ids
+        )
+        mgr.undo(conn)
+        mgr.redo(conn)
+        rows = {
+            r["name"]: r
+            for r in conn.execute(
+                "SELECT id, name, parent_id FROM codebook_code WHERE deleted_at IS NULL"
+            ).fetchall()
+        }
+        assert rows["FreshOuter"]["parent_id"] is None
+        assert rows["FreshInner"]["parent_id"] == rows["FreshOuter"]["id"]
+        assert rows["NestedTheme"]["parent_id"] == rows["FreshInner"]["id"]
+    finally:
+        conn.close()

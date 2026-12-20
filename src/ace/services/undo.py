@@ -684,7 +684,7 @@ def _undo_codebook_import(conn, entry):
             # Linear undo guarantees there are no annotations on freshly
             # imported codes. Delete codes before their new parent folders.
             _delete_code_no_commit(conn, cid)
-        for fid in entry.payload["created_folder_ids"]:
+        for fid in reversed(entry.payload["created_folder_ids"]):
             _delete_code_no_commit(conn, fid)
         conn.commit()
     except Exception:
