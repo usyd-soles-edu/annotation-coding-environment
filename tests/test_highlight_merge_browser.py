@@ -117,13 +117,15 @@ def test_gutter_shows_dots_for_each_coded_sentence(tmp_path, engine):
     conn = create_project(str(project), "Overlap gutter")
     coder_id = list_coders(conn)[0]["id"]
     text = (
-        "Single coded line.\n\n"
+        "First short. Second short.\n\n"
         "Overlap sentence with enough words to wrap across multiple lines inside the reading column."
     )
     source_id = add_source(conn, "S1", text, "row")
     code_a = add_code(conn, "Heat", "#2F80C1")
     code_b = add_code(conn, "Policy", "#C77800")
-    add_annotation(conn, source_id, coder_id, code_a, 0, 18, "Single coded line.")
+    add_annotation(conn, source_id, coder_id, code_a, 0, 12, "First short.")
+    second_start = text.index("Second short.")
+    add_annotation(conn, source_id, coder_id, code_b, second_start, second_start + 13, "Second short.")
     overlap_start = text.index("Overlap")
     add_annotation(conn, source_id, coder_id, code_a, overlap_start, len(text), text[overlap_start:])
     add_annotation(conn, source_id, coder_id, code_b, overlap_start, len(text), text[overlap_start:])
@@ -153,8 +155,11 @@ def test_gutter_shows_dots_for_each_coded_sentence(tmp_path, engine):
                     }))"""
                 )
                 assert len(clusters) == 2
-                assert clusters[0]["count"] == 1
-                assert "1 code: Heat" == clusters[0]["title"]
+                # Two short coded sentences on line 1 merge into one dot cluster (no overlap).
+                assert clusters[0]["count"] == 2
+                assert "Heat" in clusters[0]["title"]
+                assert "Policy" in clusters[0]["title"]
+                # Wrapped multi-coded sentence renders once beside its first line.
                 assert clusters[1]["count"] == 2
                 assert "Heat" in clusters[1]["title"]
                 assert "Policy" in clusters[1]["title"]

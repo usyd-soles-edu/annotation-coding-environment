@@ -3305,7 +3305,7 @@
     return meta;
   }
 
-  function _renderOverlapGutter(body, annotations, overlayTop) {
+  function _renderOverlapGutter(body, annotations, overlayTop, lineHeight) {
     let gutter = document.getElementById("ace-overlap-gutter");
     if (!gutter) {
       gutter = document.createElement("div");
@@ -3323,6 +3323,8 @@
     const codeMeta = _buildCodeMetaLookup();
     const frag = document.createDocumentFragment();
     const MAX_DOTS = 3;
+    const lineMatchTol = Math.max(8, (Number.isFinite(lineHeight) ? lineHeight : 24) * 0.45);
+    const groups = [];
 
     for (const sent of sentences) {
       const sStart = Number(sent.dataset.start);
@@ -3348,10 +3350,33 @@
       }
       if (!firstRect) continue;
 
-      const ids = Array.from(codeIds);
+      const midY = (firstRect.top + firstRect.bottom) / 2 - overlayTop;
+      let group = null;
+      for (const existing of groups) {
+        if (Math.abs(existing.midY - midY) <= lineMatchTol) {
+          group = existing;
+          break;
+        }
+      }
+      if (!group) {
+        group = { midY: midY, codeRanges: new Map() };
+        groups.push(group);
+      }
+      for (const cid of codeIds) {
+        let ranges = group.codeRanges.get(cid);
+        if (!ranges) {
+          ranges = [];
+          group.codeRanges.set(cid, ranges);
+        }
+        ranges.push({ start: sStart, end: sEnd });
+      }
+    }
+
+    for (const group of groups) {
+      const ids = Array.from(group.codeRanges.keys());
       const wrap = document.createElement("div");
       wrap.className = "ace-overlap-dots";
-      wrap.style.top = Math.round((firstRect.top + firstRect.bottom) / 2 - overlayTop) + "px";
+      wrap.style.top = Math.round(group.midY) + "px";
       const labels = ids.map(function (cid) {
         const info = codeMeta.get(cid);
         return (info && info.name) || cid;
@@ -3368,8 +3393,7 @@
         dot.className = "ace-overlap-dot";
         dot.style.backgroundColor = (info && info.colour) || "#546e7a";
         dot.dataset.codeId = cid;
-        dot.dataset.sentStart = String(sStart);
-        dot.dataset.sentEnd = String(sEnd);
+        dot.dataset.sentRanges = JSON.stringify(group.codeRanges.get(cid));
         dot.setAttribute("title", (info && info.name) || cid);
         wrap.appendChild(dot);
       }
@@ -3389,26 +3413,28 @@
     const dot = evt.target && evt.target.closest && evt.target.closest("#ace-overlap-gutter .ace-overlap-dot");
     if (!dot) return;
     const cid = dot.dataset.codeId;
-    const sStart = Number(dot.dataset.sentStart);
-    const sEnd = Number(dot.dataset.sentEnd);
-    if (!cid || !Number.isFinite(sStart) || !Number.isFinite(sEnd)) return;
+    if (!cid || !dot.dataset.sentRanges) return;
     const dataEl = document.getElementById("ace-ann-data");
     if (!dataEl) return;
-    let matching;
+    let sentRanges;
+    let annotations;
     try {
-      matching = JSON.parse(dataEl.dataset.annotations || "[]")
-        .filter(function (a) {
-          return a.code_id === cid && a.start < sEnd && a.end > sStart;
-        })
-        .map(function (a) {
-          return {
-            code_id: a.code_id,
-            start: Math.max(a.start, sStart),
-            end: Math.min(a.end, sEnd),
-          };
-        });
+      sentRanges = JSON.parse(dot.dataset.sentRanges);
+      annotations = JSON.parse(dataEl.dataset.annotations || "[]");
     } catch (err) {
       return;
+    }
+    const matching = [];
+    for (const sr of sentRanges) {
+      for (const a of annotations) {
+        if (a.code_id === cid && a.start < sr.end && a.end > sr.start) {
+          matching.push({
+            code_id: a.code_id,
+            start: Math.max(a.start, sr.start),
+            end: Math.min(a.end, sr.end),
+          });
+        }
+      }
     }
     _clearAppliedCodePreview();
     document.querySelectorAll('.ace-applied-code-row[data-code-id="' + cid + '"]').forEach(function (row) {
@@ -3438,7 +3464,7 @@
     if (!dataEl) return;
     const annotations = JSON.parse(dataEl.dataset.annotations || "[]");
     if (!annotations.length) {
-      _renderOverlapGutter(body, [], 0);
+      _renderOverlapGutter(body, [], 0, 0);
       _attachResizeObserver(body);
       return;
     }
@@ -3499,7 +3525,7 @@
     }
 
     svg.appendChild(highlightRects);
-    _renderOverlapGutter(body, annotations, overlayRect.top);
+    _renderOverlapGutter(body, annotations, overlayRect.top, lineHeight);
 
     _attachResizeObserver(body);
   }
