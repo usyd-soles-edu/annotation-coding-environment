@@ -312,11 +312,12 @@ class UndoManager:
 
     def _replay(self, conn, entry: UndoEntry, direction: int) -> dict:
         from ace.models.annotation import AnnotationRestoreConflictError
+        from ace.models.codebook_invariants import InvariantError
 
         try:
             handler = _HANDLERS[entry.op][direction]
             description, flash_id = handler(conn, entry)
-        except AnnotationRestoreConflictError:
+        except (AnnotationRestoreConflictError, InvariantError):
             # Drop stale entries whose annotation or code is permanently gone
             # so they don't block earlier valid entries on the stack.
             logger.warning("%s skipped stale %s entry",
@@ -452,23 +453,23 @@ def _redo_code_add(conn, entry):
 
 
 def _undo_code_delete(conn, entry):
-    from ace.models.codebook import restore_code
+    from ace.models.codebook import _PARENT_UNSET, restore_code
     affected = entry.payload["affected_annotation_ids"]
     children_lifted = entry.payload.get("children_lifted_ids", [])
-    restore_code(conn, entry.payload["code_id"], affected, children_lifted)
-    # Restore the row's prior parent and sort_order so undo puts the code
-    # back where it was, not at root / end-of-list.
-    prev_parent = entry.payload.get("prev_parent_id")
-    prev_sort_order = entry.payload.get("prev_sort_order", 0)
-    try:
-        conn.execute(
-            "UPDATE codebook_code SET parent_id = ?, sort_order = ? WHERE id = ?",
-            (prev_parent, prev_sort_order, entry.payload["code_id"]),
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
+    prev_parent = (
+        entry.payload["prev_parent_id"]
+        if "prev_parent_id" in entry.payload
+        else _PARENT_UNSET
+    )
+    prev_sort_order = entry.payload.get("prev_sort_order")
+    restore_code(
+        conn,
+        entry.payload["code_id"],
+        affected,
+        children_lifted,
+        parent_id=prev_parent,
+        sort_order=prev_sort_order,
+    )
     code_name = _code_name(conn, entry.payload["code_id"])
     suffix = f" ({len(affected)} annotations restored)" if affected else ""
     flash_id = affected[0] if affected else None
@@ -726,9 +727,9 @@ def _undo_create_folder(conn, entry):
 
 
 def _redo_create_folder(conn, entry):
+    from ace.models.codebook import restore_code
     fid = entry.payload["folder_id"]
-    conn.execute("UPDATE codebook_code SET deleted_at = NULL WHERE id = ?", (fid,))
-    conn.commit()
+    restore_code(conn, fid, [])
     name = conn.execute("SELECT name FROM codebook_code WHERE id = ?", (fid,)).fetchone()
     return (f"Restored folder {name[0]!r}" if name else "Restored folder", None)
 
@@ -736,11 +737,25 @@ def _redo_create_folder(conn, entry):
 def _undo_move_parent(conn, entry):
     """Restore parent_id AND every sibling's sort_order in both scopes.
 
-    Wrapped in try/rollback per audit finding — multi-statement undos must
-    not leave the DB in a half-applied state if any step fails.
+    Wrapped in BEGIN IMMEDIATE + invariant checks so stale moves after edits
+    in another ACE instance cannot introduce cycles or mutate deleted rows.
     """
+    from ace.models.codebook_invariants import (
+        InvariantError,
+        assert_no_cycle,
+        assert_parent_is_folder_or_root,
+    )
     p = entry.payload
+    conn.execute("BEGIN IMMEDIATE")
     try:
+        active = conn.execute(
+            "SELECT 1 FROM codebook_code WHERE id = ? AND deleted_at IS NULL",
+            (p["code_id"],),
+        ).fetchone()
+        if active is None:
+            raise InvariantError("item no longer exists")
+        assert_parent_is_folder_or_root(conn, p["prev_parent_id"])
+        assert_no_cycle(conn, p["code_id"], p["prev_parent_id"])
         # Restore moved code's parent_id (sort_order is restored via the
         # source-ordering update below).
         conn.execute(
@@ -767,45 +782,64 @@ def _undo_move_parent(conn, entry):
 
 
 def _redo_move_parent(conn, entry):
-    from ace.models.codebook import _move_code_to_parent_no_commit, move_code_to_parent
+    from ace.models.codebook import _move_code_to_parent_no_commit
+    from ace.models.codebook_invariants import InvariantError
     p = entry.payload
-    if p.get("new_source_ordering") or p.get("new_dest_ordering"):
-        try:
-            _move_code_to_parent_no_commit(conn, p["code_id"], p["new_parent_id"])
-            for cid, sort_order in p.get("new_source_ordering", []):
-                conn.execute(
-                    "UPDATE codebook_code SET sort_order = ? WHERE id = ?",
-                    (sort_order, cid),
-                )
-            for cid, sort_order in p.get("new_dest_ordering", []):
-                conn.execute(
-                    "UPDATE codebook_code SET sort_order = ? WHERE id = ?",
-                    (sort_order, cid),
-                )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        return ("Moved code", None)
-    move_code_to_parent(conn, p["code_id"], p["new_parent_id"])
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        active = conn.execute(
+            "SELECT 1 FROM codebook_code WHERE id = ? AND deleted_at IS NULL",
+            (p["code_id"],),
+        ).fetchone()
+        if active is None:
+            raise InvariantError("item no longer exists")
+        _move_code_to_parent_no_commit(conn, p["code_id"], p["new_parent_id"])
+        for cid, sort_order in p.get("new_source_ordering", []):
+            conn.execute(
+                "UPDATE codebook_code SET sort_order = ? WHERE id = ?",
+                (sort_order, cid),
+            )
+        for cid, sort_order in p.get("new_dest_ordering", []):
+            conn.execute(
+                "UPDATE codebook_code SET sort_order = ? WHERE id = ?",
+                (sort_order, cid),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return ("Moved code", None)
 
 
 def _undo_indent_promote_to_folder(conn, entry):
     """Soft-delete the auto-created folder and lift both codes back to their
-    previous parent scope
-    with their original sort_orders. Wrapped in try/rollback."""
+    previous parent scope with their original sort_orders."""
+    from ace.models.codebook_invariants import (
+        assert_no_cycle,
+        assert_parent_is_folder_or_root,
+    )
     p = entry.payload
+    prev_parent_id = p.get("prev_parent_id")
     now = datetime.now(timezone.utc).isoformat()
+    conn.execute("BEGIN IMMEDIATE")
     try:
+        assert_parent_is_folder_or_root(conn, prev_parent_id)
+        for cid in p["code_ids"]:
+            active = conn.execute(
+                "SELECT 1 FROM codebook_code WHERE id = ? AND deleted_at IS NULL",
+                (cid,),
+            ).fetchone()
+            if active is not None:
+                assert_no_cycle(conn, cid, prev_parent_id)
         conn.execute(
             "UPDATE codebook_code SET deleted_at = ? WHERE id = ?",
             (now, p["folder_id"]),
         )
         for cid, prev_sort in zip(p["code_ids"], p["prev_sort_orders"]):
             conn.execute(
-                "UPDATE codebook_code SET parent_id = ?, sort_order = ? WHERE id = ?",
-                (p.get("prev_parent_id"), prev_sort, cid),
+                "UPDATE codebook_code SET parent_id = ?, sort_order = ? "
+                "WHERE id = ? AND deleted_at IS NULL",
+                (prev_parent_id, prev_sort, cid),
             )
         conn.commit()
     except Exception:
@@ -815,20 +849,23 @@ def _undo_indent_promote_to_folder(conn, entry):
 
 
 def _redo_indent_promote_to_folder(conn, entry):
-    """Re-create the folder grouping in a single transaction.
-
-    Uses `_move_code_to_parent_no_commit` so all writes commit atomically;
-    if any step raises mid-loop we roll back cleanly rather than leaving a
-    partial regrouping behind.
-    """
-    from ace.models.codebook import _move_code_to_parent_no_commit
+    """Re-create the folder grouping in a single atomic transaction."""
+    from ace.models.codebook import (
+        _move_code_to_parent_no_commit,
+        _restore_code_no_commit,
+    )
+    from ace.models.codebook_invariants import InvariantError
     p = entry.payload
+    conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute(
-            "UPDATE codebook_code SET deleted_at = NULL WHERE id = ?",
-            (p["folder_id"],),
-        )
+        _restore_code_no_commit(conn, p["folder_id"], [])
         for cid in p["code_ids"]:
+            active = conn.execute(
+                "SELECT 1 FROM codebook_code WHERE id = ? AND deleted_at IS NULL",
+                (cid,),
+            ).fetchone()
+            if active is None:
+                raise InvariantError("item no longer exists")
             _move_code_to_parent_no_commit(conn, cid, p["folder_id"])
         conn.commit()
     except Exception:

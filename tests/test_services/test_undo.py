@@ -369,3 +369,86 @@ def test_undo_skips_stale_entry_so_earlier_valid_entry_is_unblocked(project):
         mgr.undo(conn)
     mgr.undo(conn)
     assert get_annotations_for_source(conn, project["src1"], project["coder_id"]) == []
+
+
+def test_undo_move_parent_refuses_cycle_after_other_instance_rearranges(project):
+    """Issue #367 repro 1: B > A -> move A to root -> other moves B under A -> undo A refused."""
+    from ace.models.codebook import add_folder, move_code_to_parent
+    from ace.models.codebook_invariants import InvariantError
+
+    conn = project["conn"]
+    folder_b = add_folder(conn, "B")
+    folder_a = add_folder(conn, "A", parent_id=folder_b)
+    mgr = UndoManager()
+
+    # Instance 1 moves A to top level.
+    move_code_to_parent(conn, folder_a, None)
+    mgr.record_move_parent(
+        code_id=folder_a,
+        prev_parent_id=folder_b,
+        new_parent_id=None,
+        prev_source_ordering=[],
+        prev_dest_ordering=[],
+    )
+
+    # Instance 2 moves B inside A (valid now).
+    move_code_to_parent(conn, folder_b, folder_a)
+
+    # Instance 1 undoes moving A — must refuse and drop stale entry.
+    with pytest.raises(InvariantError):
+        mgr.undo(conn)
+    assert not mgr.can_undo()
+
+    rows = {
+        r["id"]: r["parent_id"]
+        for r in conn.execute("SELECT id, parent_id FROM codebook_code").fetchall()
+    }
+    assert rows[folder_a] is None
+    assert rows[folder_b] == folder_a
+
+
+def test_undo_delete_folder_refuses_cycle_and_skips_deleted_children(project):
+    """Issue #367 repro 2: delete B (under C, lifting A) -> move C under A -> undo B refused."""
+    from ace.models.codebook import add_folder, move_code_to_parent
+    from ace.models.codebook_invariants import InvariantError
+
+    conn = project["conn"]
+    folder_c = add_folder(conn, "C")
+    folder_b = add_folder(conn, "B", parent_id=folder_c)
+    folder_a = add_folder(conn, "A", parent_id=folder_b)
+    mgr = UndoManager()
+
+    anns, lifted = delete_code(conn, folder_b)
+    mgr.record_delete_folder_cascade(folder_b, lifted, anns)
+    move_code_to_parent(conn, folder_c, folder_a)
+
+    with pytest.raises(InvariantError):
+        mgr.undo(conn)
+    assert not mgr.can_undo()
+
+    # Folder B stays deleted and A/C stay intact (no cycle).
+    b_row = conn.execute(
+        "SELECT deleted_at FROM codebook_code WHERE id = ?", (folder_b,)
+    ).fetchone()
+    assert b_row["deleted_at"] is not None
+    c_row = conn.execute(
+        "SELECT parent_id FROM codebook_code WHERE id = ?", (folder_c,)
+    ).fetchone()
+    assert c_row["parent_id"] == folder_a
+
+    # Separate case: restoring a folder skips a lifted child that was deleted elsewhere.
+    folder_x = add_folder(conn, "X")
+    child_y = add_folder(conn, "Y", parent_id=folder_x)
+    child_z = add_folder(conn, "Z", parent_id=folder_x)
+    anns_x, lifted_x = delete_code(conn, folder_x)
+    delete_code(conn, child_y)
+    mgr.record_delete_folder_cascade(folder_x, lifted_x, anns_x)
+    mgr.undo(conn)
+    y_row = conn.execute(
+        "SELECT parent_id, deleted_at FROM codebook_code WHERE id = ?", (child_y,)
+    ).fetchone()
+    z_row = conn.execute(
+        "SELECT parent_id, deleted_at FROM codebook_code WHERE id = ?", (child_z,)
+    ).fetchone()
+    assert y_row["deleted_at"] is not None and y_row["parent_id"] is None
+    assert z_row["deleted_at"] is None and z_row["parent_id"] == folder_x
