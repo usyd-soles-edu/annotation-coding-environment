@@ -319,6 +319,43 @@ def test_results_explain_ac1_and_flag_pair_below_pooled_status():
     assert "Pairwise check:" not in html_with_reliable_pairs
 
 
+def test_overall_table_row_matches_no_assessed_codes_guard():
+    """Two 30-char codes pool to 60, but neither code is individually assessable."""
+    from ace.services.agreement_computer import compute_agreement
+    from ace.services.agreement_types import MatchedAnnotation, MatchedSource
+
+    dataset = AgreementDataset(
+        sources=[MatchedSource("s1", "S1", "x" * 100)],
+        coders=[CoderInfo("a", "Alice", "a.ace"), CoderInfo("b", "Bob", "b.ace")],
+        codes=[MatchedCode("A", {"a", "b"}), MatchedCode("B", {"a", "b"})],
+        annotations=[
+            MatchedAnnotation("s1", "a", "A", 0, 30),
+            MatchedAnnotation("s1", "b", "A", 0, 30),
+            MatchedAnnotation("s1", "a", "B", 30, 60),
+            MatchedAnnotation("s1", "b", "B", 30, 60),
+        ],
+        warnings=[],
+    )
+    result = compute_agreement(dataset)
+    assert result.overall.n_coded_positions == 60
+    loader = SimpleNamespace(
+        _match_sources=lambda: ([], []),
+        _total_source_identities=lambda matches: 1,
+        _file_data=[{"codes": {1: {"name": "A"}, 2: {"name": "B"}}}],
+    )
+    env = Environment(
+        loader=FileSystemLoader("src/ace/templates"),
+        autoescape=select_autoescape(["html"]),
+    )
+    html = _render_agreement_results(result, dataset, loader, env)
+    assert "Not enough data" in html
+    assert "Pooling across codes cannot substitute for coded evidence" in html
+    assert "ace-status-green" not in html
+    overall_slice = html.split("Overall (pooled)", 1)[1].split("</tr>", 1)[0]
+    assert "ace-status-grey" in overall_slice
+    assert "Insufficient" in overall_slice
+
+
 def test_unused_and_rare_codes_do_not_receive_reliable_verdict():
     from ace.services.agreement_computer import compute_agreement
     from ace.services.agreement_types import MatchedAnnotation, MatchedSource

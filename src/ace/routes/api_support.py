@@ -2003,8 +2003,31 @@ def _render_agreement_results(result, dataset, loader, jinja_env) -> str:
     table_pairwise = 2 if pairwise_sorted else None
     table_full = 3 if pairwise_sorted else 2
 
-    # Overall verdict for overall row
+    # Overall verdict for overall row — apply the same no-assessed-codes guard
+    # as the summary card so pooled rows never endorse unassessable codebooks.
     overall_verdict = classify_code(result.overall)
+    if (
+        code_verdicts
+        and all(v.colour == "grey" for v in code_verdicts.values())
+        and overall_verdict.colour != "grey"
+    ):
+        from ace.services.agreement_verdict import CodeVerdict, _unassessed_summary
+
+        n_unused = sum(1 for v in code_verdicts.values() if v.status == "not used")
+        n_insufficient = sum(
+            1 for v in code_verdicts.values() if v.status == "insufficient"
+        )
+        overall_verdict = CodeVerdict(
+            status="insufficient",
+            colour="grey",
+            paradox=False,
+            guidance=(
+                f"None of the {len(code_verdicts)} codes has enough coded data "
+                f"for an individual verdict ({_unassessed_summary(n_unused, n_insufficient)}). "
+                "Pooling across codes cannot substitute for coded evidence."
+            ),
+            metadata_line=overall_verdict.metadata_line,
+        )
 
     tmpl = jinja_env.get_template("agreement_results.html")
     return tmpl.render(
