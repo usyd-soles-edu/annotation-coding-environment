@@ -35,7 +35,7 @@ _INSERT_CODE_SQL = (
 
 CODEBOOK_COLUMN_ALIASES = {
     "name": ("name", "code", "code_name", "code name", "code label", "label", "category"),
-    "group": ("group", "folder", "parent", "theme"),
+    "group": ("folder path", "folder_path", "group", "folder", "parent", "theme"),
     "definition": (
         "definition", "description", "dictionary", "meaning", "notes",
         "dictionary definition", "code definition",
@@ -192,7 +192,9 @@ def list_codes(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def list_codes_with_tree(conn: sqlite3.Connection) -> list[dict]:
+def list_codes_with_tree(
+    conn: sqlite3.Connection, *, assign_chords: bool = True
+) -> list[dict]:
     """Return rows in DFS-tree order.
 
     Each folder row carries `children`, `child_count`, and `child_ids` for the
@@ -273,16 +275,17 @@ def list_codes_with_tree(conn: sqlite3.Connection) -> list[dict]:
         if root_node is not None:
             roots.append(root_node)
 
-    rank = 0
-    taken: set[str] = set()
-    for node in out:
-        if node["kind"] != "code":
-            continue
-        if rank >= SINGLE_KEY_LIMIT:
-            chord = assign_chord(node["name"], taken)
-            node["chord"] = chord
-            taken.add(chord)
-        rank += 1
+    if assign_chords:
+        rank = 0
+        taken: set[str] = set()
+        for node in out:
+            if node["kind"] != "code":
+                continue
+            if rank >= SINGLE_KEY_LIMIT:
+                chord = assign_chord(node["name"], taken)
+                node["chord"] = chord
+                taken.add(chord)
+            rank += 1
 
     # Keep the top-level list flat for existing callers/tests, but attach the
     # root list to the first item so templates can recurse without rebuilding.
@@ -705,6 +708,37 @@ def _codebook_csv_colour(row: dict, colour_column: str | None, fallback: str) ->
     return colour if re.fullmatch(r"#[0-9a-fA-F]{6}", colour) else None
 
 
+def _is_folder_path_column(column: str | None) -> bool:
+    return bool(column) and _normalise_column_name(column) == "folder path"
+
+
+def _parse_folder_path_cell(raw: str) -> list[str] | None:
+    """Parse a JSON-array ``folder_path`` cell; return None when invalid."""
+    text = raw.strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, list):
+        return None
+    segments: list[str] = []
+    seen: set[str] = set()
+    for item in parsed:
+        if not isinstance(item, str):
+            return None
+        seg = item.strip()
+        if not seg:
+            return None
+        key = seg.lower()
+        if key in seen:
+            return None
+        seen.add(key)
+        segments.append(seg)
+    return segments
+
+
 def _normalise_codebook_csv_row(
     row: dict,
     *,
@@ -716,10 +750,18 @@ def _normalise_codebook_csv_row(
     name = _csv_cell(row, name_column).strip()
 
     group_name = None
+    folder_path: list[str] | None = []
     if group_column:
-        g = _csv_cell(row, group_column).strip()
-        if g:
-            group_name = g
+        raw_group = _csv_cell(row, group_column)
+        if _is_folder_path_column(group_column):
+            folder_path = _parse_folder_path_cell(raw_group)
+            if folder_path:
+                group_name = folder_path[-1]
+        else:
+            g = raw_group.strip()
+            if g:
+                group_name = g
+                folder_path = [g]
 
     definition = None
     if definition_column:
@@ -731,6 +773,7 @@ def _normalise_codebook_csv_row(
         "name": name,
         "colour": colour,
         "group_name": group_name,
+        "folder_path": folder_path,
         "definition": definition,
     }
 
@@ -769,16 +812,17 @@ def _parse_codebook_csv(
         colour = _codebook_csv_colour(row, colour_column, next_colour(len(rows)))
         if colour is None:
             continue
-        seen_names.add(name_key)
-        rows.append(
-            _normalise_codebook_csv_row(
-                row,
-                name_column=name_column,
-                group_column=group_column,
-                definition_column=definition_column,
-                colour=colour,
-            )
+        normalised = _normalise_codebook_csv_row(
+            row,
+            name_column=name_column,
+            group_column=group_column,
+            definition_column=definition_column,
+            colour=colour,
         )
+        if normalised["folder_path"] is None:
+            continue
+        seen_names.add(name_key)
+        rows.append(normalised)
     return rows
 
 
@@ -856,16 +900,20 @@ def preview_codebook_csv_ledger(
                 "exists": False,
             })
             continue
+        if base["folder_path"] is None:
+            rows.append({
+                **base,
+                "row_number": csv_index,
+                "status": "skipped",
+                "reason": "invalid folder path",
+                "exists": False,
+            })
+            continue
         seen_names.add(name_key)
         accepted_count += 1
         item = {
-            **_normalise_codebook_csv_row(
-                row,
-                name_column=name_column,
-                group_column=group_column,
-                definition_column=definition_column,
-                colour=colour,
-            ),
+            **base,
+            "colour": colour,
             "row_number": csv_index,
             "status": "existing" if name_key in existing else "new",
             "reason": "already in this project" if name_key in existing else "",
@@ -877,6 +925,7 @@ def preview_codebook_csv_ledger(
                 "name": item["name"],
                 "colour": item["colour"],
                 "group_name": item.get("group_name"),
+                "folder_path": list(item.get("folder_path") or []),
                 "definition": item.get("definition"),
             })
 
@@ -950,7 +999,10 @@ def _ensure_folder(conn: sqlite3.Connection, name: str) -> str:
 
 
 def _ensure_folder_at(
-    conn: sqlite3.Connection, name: str, sort_order: int
+    conn: sqlite3.Connection,
+    name: str,
+    sort_order: int,
+    parent_id: str | None = None,
 ) -> tuple[str, bool]:
     """Cursor variant of `_ensure_folder` for CSV import loops.
 
@@ -972,10 +1024,29 @@ def _ensure_folder_at(
     conn.execute(
         "INSERT INTO codebook_code "
         "(id, name, colour, sort_order, kind, parent_id, created_at) "
-        "VALUES (?, ?, '', ?, 'folder', NULL, ?)",
-        (folder_id, name, sort_order, now),
+        "VALUES (?, ?, '', ?, 'folder', ?, ?)",
+        (folder_id, name, sort_order, parent_id, now),
     )
     return folder_id, True
+
+
+def _ensure_folder_path_at(
+    conn: sqlite3.Connection,
+    folder_path: list[str],
+    next_sort: int,
+) -> tuple[str | None, list[str], int]:
+    """Ensure every folder in ``folder_path`` exists, reusing matches in place."""
+    parent_id: str | None = None
+    created_ids: list[str] = []
+    for segment in folder_path:
+        seg_id, created = _ensure_folder_at(
+            conn, segment, next_sort, parent_id=parent_id
+        )
+        if created:
+            created_ids.append(seg_id)
+            next_sort += 1
+        parent_id = seg_id
+    return parent_id, created_ids, next_sort
 
 
 def import_selected_codes(
@@ -1018,13 +1089,14 @@ def import_selected_codes(
         # via _add_folder_no_commit's MAX+1 lookup.
         next_sort = max_order + 1
         for code in to_insert:
-            parent_id = None
-            gn = code.get("group_name")
-            if gn:
-                parent_id, created = _ensure_folder_at(conn, gn, next_sort)
-                if created:
-                    created_folder_ids.append(parent_id)
-                    next_sort += 1
+            path_segments = code.get("folder_path")
+            if path_segments is None:
+                gn = code.get("group_name")
+                path_segments = [gn] if gn else []
+            parent_id, new_folders, next_sort = _ensure_folder_path_at(
+                conn, list(path_segments), next_sort
+            )
+            created_folder_ids.extend(new_folders)
             code_id = uuid.uuid4().hex
             conn.execute(
                 "INSERT INTO codebook_code "
@@ -1055,12 +1127,13 @@ def import_codebook_from_csv(conn: sqlite3.Connection, path: str | Path) -> int:
         # they collide with the next code's sort_order.
         next_sort = max_order + 1
         for row in rows_to_insert:
-            parent_id = None
-            gn = row.get("group_name")
-            if gn:
-                parent_id, created = _ensure_folder_at(conn, gn, next_sort)
-                if created:
-                    next_sort += 1
+            path_segments = row.get("folder_path")
+            if path_segments is None:
+                gn = row.get("group_name")
+                path_segments = [gn] if gn else []
+            parent_id, _new_folders, next_sort = _ensure_folder_path_at(
+                conn, list(path_segments), next_sort
+            )
             code_id = uuid.uuid4().hex
             conn.execute(
                 "INSERT INTO codebook_code "
@@ -1079,29 +1152,50 @@ def import_codebook_from_csv(conn: sqlite3.Connection, path: str | Path) -> int:
 
 def export_codebook_to_csv(conn: sqlite3.Connection, path: str | Path) -> int:
     path = Path(path)
-    rows = conn.execute(
-        """
-        SELECT c.name AS name,
-               COALESCE(f.name, '') AS group_name,
-               COALESCE(c.definition, '') AS definition,
-               c.colour AS colour
-        FROM codebook_code c
-        LEFT JOIN codebook_code f
-               ON f.id = c.parent_id AND f.kind = 'folder'
-        WHERE c.deleted_at IS NULL AND c.kind = 'code'
-        ORDER BY c.sort_order
-        """
-    )
-    count = 0
+    tree_items = list_codes_with_tree(conn, assign_chords=False)
+    nodes_by_id = {item["id"]: item for item in tree_items}
+
+    def _ancestors(node: dict) -> list[str]:
+        chain: list[str] = []
+        seen: set[str] = set()
+        pid = node.get("parent_id")
+        while pid and pid not in seen:
+            seen.add(pid)
+            parent = nodes_by_id.get(pid)
+            if parent is None or parent["kind"] != "folder":
+                break
+            chain.append(parent["name"])
+            pid = parent.get("parent_id")
+        chain.reverse()
+        return chain
+
+    exported: list[dict[str, str]] = []
+    has_nested = False
+    for item in tree_items:
+        if item["kind"] != "code":
+            continue
+        ancestors = _ancestors(item)
+        if len(ancestors) >= 2:
+            has_nested = True
+        row_out = {
+            "name": item["name"],
+            "group": ancestors[-1] if ancestors else "",
+            "definition": item.get("definition") or "",
+            "colour": item["colour"],
+        }
+        if ancestors:
+            row_out["folder_path"] = json.dumps(ancestors, ensure_ascii=False)
+        else:
+            row_out["folder_path"] = ""
+        exported.append(row_out)
+
+    fieldnames = ["name", "group", "definition", "colour"]
+    if has_nested:
+        fieldnames.append("folder_path")
+
     with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["name", "group", "definition", "colour"])
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
-        for r in rows:
-            writer.writerow({
-                "name": r["name"],
-                "group": r["group_name"] or "",
-                "definition": r["definition"] or "",
-                "colour": r["colour"],
-            })
-            count += 1
-    return count
+        for row_out in exported:
+            writer.writerow(row_out)
+    return len(exported)
