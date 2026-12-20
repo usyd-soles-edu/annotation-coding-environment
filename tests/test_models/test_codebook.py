@@ -916,3 +916,32 @@ def test_import_codebook_from_csv_no_sort_order_collision(tmp_path):
         f"duplicate sort_order in {[(r['name'], r['sort_order']) for r in rows]}"
     )
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "name,definition,definition",
+        "name,Definition,definition",
+        "name,definition, definition ",
+        "\ufeffname,name",
+        "name,definition,,",
+    ],
+)
+def test_codebook_csv_rejects_duplicate_headings_without_mutating_project(tmp_path, header):
+    from ace.models.codebook import inspect_codebook_csv, preview_codebook_csv_ledger
+
+    db = tmp_path / "dup.ace"
+    conn = create_project(db, "Test")
+    csv_path = tmp_path / "dup.csv"
+    csv_path.write_text(f"{header}\nTheme,Important original definition,\n", encoding="utf-8")
+    try:
+        with pytest.raises(ValueError, match="Duplicate column heading"):
+            inspect_codebook_csv(csv_path)
+        with pytest.raises(ValueError, match="Duplicate column heading"):
+            preview_codebook_csv_ledger(conn, csv_path)
+        with pytest.raises(ValueError, match="Duplicate column heading"):
+            import_codebook_from_csv(conn, csv_path)
+        assert list_codes(conn) == []
+    finally:
+        conn.close()
