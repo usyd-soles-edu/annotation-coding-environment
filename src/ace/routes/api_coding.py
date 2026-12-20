@@ -20,6 +20,7 @@ from ace.models.annotation import (
     AnnotationRestoreConflictError,
     AnnotationWriteBusyError,
 )
+from ace.models.codebook_invariants import InvariantError
 from ace.services.shared_source_position import remember_source_position
 
 
@@ -201,6 +202,12 @@ async def undo_route(
                 codebook_mode=codebook_mode,
                 message=f"Cannot undo: {exc}",
             )
+        except InvariantError:
+            return _undo_conflict_response(
+                request, conn, coder_id, current_index,
+                codebook_mode=codebook_mode,
+                message="Cannot undo: the folder hierarchy changed in another window.",
+            )
         except AnnotationWriteBusyError:
             return _with_headers(
                 _oob_status("Another window is updating this project. Try again.", "err"),
@@ -246,6 +253,12 @@ async def redo_route(
                 request, conn, coder_id, current_index,
                 codebook_mode=codebook_mode,
                 message=f"Cannot redo: {exc}",
+            )
+        except InvariantError:
+            return _undo_conflict_response(
+                request, conn, coder_id, current_index,
+                codebook_mode=codebook_mode,
+                message="Cannot redo: the folder hierarchy changed in another window.",
             )
         except AnnotationWriteBusyError:
             return _with_headers(

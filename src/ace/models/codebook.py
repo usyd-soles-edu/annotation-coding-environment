@@ -520,19 +520,33 @@ def _delete_code_no_commit(
     return affected_annotations, affected_children
 
 
+_PARENT_UNSET = object()
+
+
 def restore_code(
     conn: sqlite3.Connection,
     code_id: str,
     annotation_ids: list[str],
     children_lifted_ids: list[str] | None = None,
+    *,
+    parent_id: str | None | object = _PARENT_UNSET,
+    sort_order: int | None = None,
 ) -> None:
     """Inverse of delete_code.
 
-    Restores the code/folder row, re-links any children that were lifted to
-    root by the folder cascade, and un-deletes the listed annotations. Atomic.
+    Restores the code/folder row, validates its parent and any lifted children
+    against the current hierarchy, and un-deletes the listed annotations. Atomic.
     """
+    conn.execute("BEGIN IMMEDIATE")
     try:
-        _restore_code_no_commit(conn, code_id, annotation_ids, children_lifted_ids)
+        _restore_code_no_commit(
+            conn,
+            code_id,
+            annotation_ids,
+            children_lifted_ids,
+            parent_id=parent_id,
+            sort_order=sort_order,
+        )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -544,17 +558,51 @@ def _restore_code_no_commit(
     code_id: str,
     annotation_ids: list[str],
     children_lifted_ids: list[str] | None = None,
+    *,
+    parent_id: str | None | object = _PARENT_UNSET,
+    sort_order: int | None = None,
 ) -> None:
     """Restore one row within the caller's transaction."""
-    conn.execute(
-        "UPDATE codebook_code SET deleted_at = NULL WHERE id = ?",
+    row = conn.execute(
+        "SELECT id, kind, parent_id FROM codebook_code WHERE id = ?",
         (code_id,),
-    )
-    for cid in children_lifted_ids or []:
+    ).fetchone()
+    if row is None:
+        raise InvariantError("item no longer exists")
+    restored_parent = row["parent_id"] if parent_id is _PARENT_UNSET else parent_id
+    assert_parent_is_folder_or_root(conn, restored_parent)
+
+    if parent_id is not _PARENT_UNSET and sort_order is not None:
         conn.execute(
-            "UPDATE codebook_code SET parent_id = ? WHERE id = ?",
-            (code_id, cid),
+            "UPDATE codebook_code SET deleted_at = NULL, parent_id = ?, sort_order = ? WHERE id = ?",
+            (restored_parent, sort_order, code_id),
         )
+    elif parent_id is not _PARENT_UNSET:
+        conn.execute(
+            "UPDATE codebook_code SET deleted_at = NULL, parent_id = ? WHERE id = ?",
+            (restored_parent, code_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE codebook_code SET deleted_at = NULL WHERE id = ?",
+            (code_id,),
+        )
+    assert_no_cycle(conn, code_id, restored_parent)
+
+    if children_lifted_ids:
+        assert_parent_is_folder_or_root(conn, code_id)
+        for cid in children_lifted_ids:
+            active_child = conn.execute(
+                "SELECT 1 FROM codebook_code WHERE id = ? AND deleted_at IS NULL",
+                (cid,),
+            ).fetchone()
+            if active_child is None:
+                continue
+            assert_no_cycle(conn, cid, code_id)
+            conn.execute(
+                "UPDATE codebook_code SET parent_id = ? WHERE id = ? AND deleted_at IS NULL",
+                (code_id, cid),
+            )
     for ann_id in annotation_ids:
         conn.execute(
             "UPDATE annotation SET deleted_at = NULL WHERE id = ?",
