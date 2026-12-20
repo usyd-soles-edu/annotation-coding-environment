@@ -1475,3 +1475,58 @@ def test_malformed_stored_heading_metadata_falls_back_on_coding_page(tmp_path):
     assert page.status_code == 200
     assert "ace-sentence--section-heading" not in page.text
     assert 'id="s-0" class="ace-sentence"' in page.text
+
+
+def test_redo_route_refuses_annotation_whose_code_was_deleted_externally(tmp_path):
+    """Reproduces #362: redo refuses orphaned restore and refreshes sidebar."""
+    from ace.db.connection import open_project
+    from ace.models.annotation import get_annotations_for_source
+    from ace.models.codebook import delete_code
+
+    app = create_app()
+    db_path = tmp_path / "redo-conflict.ace"
+    conn = create_project(str(db_path), "Redo Conflict")
+    coder_id = list_coders(conn)[0]["id"]
+    source_id = add_source(conn, "S001", "Hello world.", "row")
+    code_id = add_code(conn, "Motivation", "#336699")
+    from ace.models.assignment import ensure_assignments
+    ensure_assignments(conn, coder_id)
+    conn.close()
+
+    with TestClient(app) as client:
+        app.state.project_path = str(db_path)
+        app.state.coder_id = coder_id
+
+        apply_resp = client.post(
+            "/api/code/apply",
+            data={
+                "code_id": code_id,
+                "current_index": 0,
+                "start_offset": 0,
+                "end_offset": 5,
+                "selected_text": "Hello",
+            },
+        )
+        assert apply_resp.status_code == 200
+
+        undo_resp = client.post("/api/undo", data={"current_index": 0})
+        assert undo_resp.status_code == 200
+
+        # Instance B deletes the code directly in the shared project database.
+        other_conn = open_project(str(db_path))
+        try:
+            delete_code(other_conn, code_id)
+        finally:
+            other_conn.close()
+
+        redo_resp = client.post("/api/redo", data={"current_index": 0})
+        assert redo_resp.status_code == 200
+        assert "Cannot redo: this code is no longer active." in redo_resp.text
+        assert 'id="code-sidebar"' in redo_resp.text
+        assert "Motivation" not in redo_resp.text
+
+    check_conn = open_project(str(db_path))
+    try:
+        assert get_annotations_for_source(check_conn, source_id, coder_id) == []
+    finally:
+        check_conn.close()

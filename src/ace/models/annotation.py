@@ -13,6 +13,36 @@ class AnnotationWriteBusyError(RuntimeError):
     """Raised when an annotation merge cannot acquire SQLite's write lock."""
 
 
+class AnnotationRestoreConflictError(ValueError):
+    """Raised when an annotation cannot be restored because it or its code is gone."""
+
+
+def _begin_immediate(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        if _is_sqlite_lock_contention(exc):
+            raise AnnotationWriteBusyError(
+                "annotation write lock is busy"
+            ) from exc
+        raise
+
+
+def _assert_annotation_restorable(
+    conn: sqlite3.Connection, annotation_id: str
+) -> None:
+    row = conn.execute(
+        "SELECT code_id FROM annotation WHERE id = ?",
+        (annotation_id,),
+    ).fetchone()
+    if row is None:
+        raise AnnotationRestoreConflictError("this annotation no longer exists.")
+    try:
+        _assert_code_is_active_leaf(conn, row["code_id"])
+    except ValueError as exc:
+        raise AnnotationRestoreConflictError("this code is no longer active.") from exc
+
+
 def _is_sqlite_lock_contention(exc: sqlite3.OperationalError) -> bool:
     error_code = getattr(exc, "sqlite_errorcode", None)
     if error_code is None:
@@ -106,11 +136,24 @@ def delete_annotation(conn: sqlite3.Connection, annotation_id: str) -> None:
 
 
 def undelete_annotation(conn: sqlite3.Connection, annotation_id: str) -> None:
-    conn.execute(
-        "UPDATE annotation SET deleted_at = NULL WHERE id = ?",
-        (annotation_id,),
-    )
-    conn.commit()
+    _begin_immediate(conn)
+    try:
+        _assert_annotation_restorable(conn, annotation_id)
+        conn.execute(
+            "UPDATE annotation SET deleted_at = NULL WHERE id = ?",
+            (annotation_id,),
+        )
+        conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        if _is_sqlite_lock_contention(exc):
+            raise AnnotationWriteBusyError(
+                "annotation write lock is busy"
+            ) from exc
+        raise
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def get_annotation_counts_by_source(conn: sqlite3.Connection, coder_id: str | None = None) -> dict[str, int]:
@@ -175,14 +218,7 @@ def add_annotation_merging(
 
     Atomic: all soft-deletes + insert run in one transaction; rollback on error.
     """
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-    except sqlite3.OperationalError as exc:
-        if _is_sqlite_lock_contention(exc):
-            raise AnnotationWriteBusyError(
-                "annotation write lock is busy"
-            ) from exc
-        raise
+    _begin_immediate(conn)
 
     try:
         _assert_code_is_active_leaf(conn, code_id)
@@ -305,7 +341,10 @@ def reverse_merge_add(
     mid-sequence. This function commits once.
     """
     now = datetime.now(timezone.utc).isoformat()
+    _begin_immediate(conn)
     try:
+        for rid in replaced_ids:
+            _assert_annotation_restorable(conn, rid)
         conn.execute(
             "UPDATE annotation SET deleted_at = ? WHERE id = ?",
             (now, merged_id),
@@ -316,6 +355,13 @@ def reverse_merge_add(
                 (rid,),
             )
         conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        if _is_sqlite_lock_contention(exc):
+            raise AnnotationWriteBusyError(
+                "annotation write lock is busy"
+            ) from exc
+        raise
     except Exception:
         conn.rollback()
         raise
@@ -333,7 +379,9 @@ def replay_merge_add(
     atomicity rationale.
     """
     now = datetime.now(timezone.utc).isoformat()
+    _begin_immediate(conn)
     try:
+        _assert_annotation_restorable(conn, merged_id)
         conn.execute(
             "UPDATE annotation SET deleted_at = NULL WHERE id = ?",
             (merged_id,),
@@ -344,6 +392,13 @@ def replay_merge_add(
                 (now, rid),
             )
         conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        if _is_sqlite_lock_contention(exc):
+            raise AnnotationWriteBusyError(
+                "annotation write lock is busy"
+            ) from exc
+        raise
     except Exception:
         conn.rollback()
         raise

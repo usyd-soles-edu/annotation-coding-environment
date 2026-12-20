@@ -571,6 +571,49 @@ def test_replay_merge_add_re_merges(tmp_db):
         assert row["deleted_at"] is not None
 
 
+def test_restore_paths_refuse_deleted_code_and_missing_annotation(tmp_db):
+    from ace.models.annotation import AnnotationRestoreConflictError
+    from ace.models.codebook import delete_code
+
+    conn = create_project(tmp_db, "Test")
+    source_id, coder_id, code_id = _setup(conn)
+    old1 = add_annotation(conn, source_id, coder_id, code_id, 0, 4, "Some")
+    merged = add_annotation(conn, source_id, coder_id, code_id, 0, 9, "Some text")
+    delete_annotation(conn, old1)
+    delete_annotation(conn, merged)
+    delete_code(conn, code_id)
+
+    with pytest.raises(AnnotationRestoreConflictError, match="no longer active"):
+        undelete_annotation(conn, old1)
+    with pytest.raises(AnnotationRestoreConflictError, match="no longer active"):
+        reverse_merge_add(conn, merged, [old1])
+    with pytest.raises(AnnotationRestoreConflictError, match="no longer active"):
+        replay_merge_add(conn, merged, [old1])
+    assert get_annotations_for_source(conn, source_id, coder_id) == []
+
+    # Missing/purged row also raises AnnotationRestoreConflictError.
+    with pytest.raises(AnnotationRestoreConflictError, match="no longer exists"):
+        undelete_annotation(conn, "does-not-exist")
+    conn.close()
+
+
+def test_reverse_merge_add_rolls_back_when_replaced_row_is_missing(tmp_db):
+    from ace.models.annotation import AnnotationRestoreConflictError
+
+    conn = create_project(tmp_db, "Test")
+    source_id, coder_id, code_id = _setup(conn)
+    old1 = add_annotation(conn, source_id, coder_id, code_id, 0, 4, "Some")
+    merged = add_annotation(conn, source_id, coder_id, code_id, 0, 9, "Some text")
+    delete_annotation(conn, old1)
+    compact_deleted(conn)
+
+    with pytest.raises(AnnotationRestoreConflictError, match="no longer exists"):
+        reverse_merge_add(conn, merged, [old1])
+    active = get_annotations_for_source(conn, source_id, coder_id)
+    assert [r["id"] for r in active] == [merged]
+    conn.close()
+
+
 # ----------------------------------------------------------------------
 # get_code_view_data — page data helper
 # ----------------------------------------------------------------------

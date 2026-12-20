@@ -311,9 +311,17 @@ class UndoManager:
         return bool(self.redo_stack)
 
     def _replay(self, conn, entry: UndoEntry, direction: int) -> dict:
+        from ace.models.annotation import AnnotationRestoreConflictError
+
         try:
             handler = _HANDLERS[entry.op][direction]
             description, flash_id = handler(conn, entry)
+        except AnnotationRestoreConflictError:
+            # Drop stale entries whose annotation or code is permanently gone
+            # so they don't block earlier valid entries on the stack.
+            logger.warning("%s skipped stale %s entry",
+                           "undo" if direction == 0 else "redo", entry.op)
+            raise
         except Exception:
             # Re-push so the user can retry after fixing whatever went wrong.
             (self.undo_stack if direction == 0 else self.redo_stack).append(entry)
