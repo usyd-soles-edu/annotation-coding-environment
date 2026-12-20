@@ -1,9 +1,12 @@
 """CRUD operations for annotation table."""
 
+import re
 import sqlite3
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
+
+_SENTENCE_END_RE = re.compile(r'[.!?…]["\')\]”’»]*$')
 
 
 class AnnotationWriteBusyError(RuntimeError):
@@ -183,13 +186,49 @@ def add_annotation_merging(
 
     try:
         _assert_code_is_active_leaf(conn, code_id)
-        overlapping = conn.execute(
+        candidates = conn.execute(
             "SELECT id, start_offset, end_offset FROM annotation "
             "WHERE source_id = ? AND coder_id = ? AND code_id = ? "
-            "AND deleted_at IS NULL "
-            "AND end_offset >= ? AND start_offset <= ?",
-            (source_id, coder_id, code_id, start_offset, end_offset),
+            "AND deleted_at IS NULL",
+            (source_id, coder_id, code_id),
         ).fetchall()
+
+        overlapping = [
+            r for r in candidates
+            if r["end_offset"] >= start_offset and r["start_offset"] <= end_offset
+        ]
+        non_overlapping = [
+            r for r in candidates
+            if not (r["end_offset"] >= start_offset and r["start_offset"] <= end_offset)
+        ]
+
+        source_text: str | None = None
+        if non_overlapping:
+            source_row = conn.execute(
+                "SELECT content_text FROM source_content WHERE source_id = ?",
+                (source_id,),
+            ).fetchone()
+            if source_row is None:
+                raise ValueError(f"source {source_id} not found")
+            source_text = source_row["content_text"]
+            for r in non_overlapping:
+                if r["end_offset"] < start_offset:
+                    left_end = r["end_offset"]
+                    gap = source_text[left_end:start_offset]
+                    left_text = source_text[r["start_offset"]:left_end]
+                else:
+                    left_end = end_offset
+                    gap = source_text[left_end:r["start_offset"]]
+                    left_text = source_text[start_offset:left_end]
+                # Merge same-code sentences separated only by inline horizontal
+                # whitespace (spaces/tabs) after sentence-ending punctuation;
+                # keep separate words in a sentence and paragraph breaks separate.
+                if (
+                    gap
+                    and all(ch in " \t" for ch in gap)
+                    and _SENTENCE_END_RE.search(left_text)
+                ):
+                    overlapping.append(r)
 
         now = datetime.now(timezone.utc).isoformat()
         new_id = uuid.uuid4().hex
@@ -205,13 +244,15 @@ def add_annotation_merging(
             union_end = max(
                 end_offset, *(r["end_offset"] for r in overlapping)
             )
-            source_row = conn.execute(
-                "SELECT content_text FROM source_content WHERE source_id = ?",
-                (source_id,),
-            ).fetchone()
-            if source_row is None:
-                raise ValueError(f"source {source_id} not found")
-            annotation_text = source_row["content_text"][union_start:union_end]
+            if source_text is None:
+                source_row = conn.execute(
+                    "SELECT content_text FROM source_content WHERE source_id = ?",
+                    (source_id,),
+                ).fetchone()
+                if source_row is None:
+                    raise ValueError(f"source {source_id} not found")
+                source_text = source_row["content_text"]
+            annotation_text = source_text[union_start:union_end]
 
         for rid in replaced_ids:
             conn.execute(

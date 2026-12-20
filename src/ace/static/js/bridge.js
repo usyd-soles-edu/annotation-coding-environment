@@ -3019,40 +3019,23 @@
     return lines;
   }
 
+  const HL_PAD_Y = 3;
+  const HL_PAD_X = 2;
+  const HL_RADIUS = 2;
+
   /**
-   * Extend wrapped lines to their shared line boundaries. Range rectangles
-   * cover the glyphs, leaving a visible strip of background between lines at
-   * the coding view's generous line height. Keep paragraph breaks separate:
-   * their extra vertical space makes the next line farther than one line box.
+   * Shape each visual line into a uniform compact highlight band with small
+   * vertical padding so single-line and multi-line highlights share the exact
+   * same height and never jump when wrapping across lines.
    */
   function _fillWrappedLineGaps(lines, lineHeight, overlayTop) {
-    const halfGaps = [];
-    for (let i = 0; i < lines.length - 1; i++) {
-      const current = lines[i];
-      const next = lines[i + 1];
-      const gap = next.top - current.bottom;
-      const step = next.top - current.top;
-      halfGaps.push(Number.isFinite(lineHeight) && gap > 0 && step <= lineHeight + 2
-        ? gap / 2 : 0);
-    }
-    const filled = lines.map(function (line, i) {
-      const before = halfGaps[i - 1] || 0;
-      const after = halfGaps[i] || 0;
+    return lines.map(function (line) {
       return {
         ...line,
-        y: Math.floor(line.top - (before || after) - overlayTop),
-        bottom: Math.ceil(line.bottom + (after || before) - overlayTop),
+        y: Math.floor(line.top - HL_PAD_Y - overlayTop),
+        bottom: Math.ceil(line.bottom + HL_PAD_Y - overlayTop),
       };
     });
-    // Quantise each shared boundary once. Independently flooring one rect's
-    // top and ceiling its neighbour's bottom double-paints fractional pixels.
-    for (let i = 0; i < halfGaps.length; i++) {
-      if (!halfGaps[i]) continue;
-      const boundary = Math.round((lines[i].bottom + lines[i + 1].top) / 2 - overlayTop);
-      filled[i].bottom = boundary;
-      filled[i + 1].y = boundary;
-    }
-    return filled;
   }
 
   // ResizeObserver state — single observer re-attached after each paint.
@@ -3106,9 +3089,9 @@
       for (const line of _fillWrappedLineGaps(
         _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       )) {
-        const x = Math.floor(line.left - overlayRect.left);
+        const x = Math.floor(line.left - overlayRect.left) - HL_PAD_X;
         const y = line.y;
-        const right = Math.ceil(line.right - overlayRect.left);
+        const right = Math.ceil(line.right - overlayRect.left) + HL_PAD_X;
         const bottom = line.bottom;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         el.setAttribute("class", "ace-flash ace-flash-" + ann.code_id);
@@ -3117,6 +3100,8 @@
         el.setAttribute("y", y);
         el.setAttribute("width", right - x);
         el.setAttribute("height", bottom - y);
+        el.setAttribute("rx", HL_RADIUS);
+        el.setAttribute("ry", HL_RADIUS);
         svg.appendChild(el);
       }
     }
@@ -3175,9 +3160,9 @@
       for (const line of _fillWrappedLineGaps(
         _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       )) {
-        const x = Math.floor(line.left - overlayRect.left);
+        const x = Math.floor(line.left - overlayRect.left) - HL_PAD_X;
         const y = line.y;
-        const right = Math.ceil(line.right - overlayRect.left);
+        const right = Math.ceil(line.right - overlayRect.left) + HL_PAD_X;
         const bottom = line.bottom;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         el.setAttribute("class", "ace-code-preview ace-flash-" + ann.code_id);
@@ -3186,6 +3171,8 @@
         el.setAttribute("y", y);
         el.setAttribute("width", right - x);
         el.setAttribute("height", bottom - y);
+        el.setAttribute("rx", HL_RADIUS);
+        el.setAttribute("ry", HL_RADIUS);
         svg.appendChild(el);
       }
     }
@@ -3284,6 +3271,185 @@
    * Range per annotation, normalises getClientRects() into per-line rects,
    * and emits one <rect class="ace-hl-{cid}"> element per visual line.
    */
+  function _buildCodeMetaLookup() {
+    const meta = new Map();
+    const styleEl = document.getElementById("code-colours");
+    if (styleEl && styleEl.textContent) {
+      const re = /rect\.ace-hl-([^\s{]+)\s*\{[^}]*fill:\s*rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g;
+      let match;
+      while ((match = re.exec(styleEl.textContent)) !== null) {
+        const cid = match[1];
+        meta.set(cid, {
+          name: "",
+          colour: "rgb(" + match[2] + ", " + match[3] + ", " + match[4] + ")",
+        });
+      }
+    }
+    document.querySelectorAll("[data-code-id]").forEach(function (el) {
+      const cid = el.getAttribute("data-code-id");
+      if (!cid) return;
+      const entry = meta.get(cid) || { name: "", colour: "" };
+      let name = el.getAttribute("data-code-name");
+      if (!name) {
+        const nameEl = el.querySelector && el.querySelector(".ace-applied-code-name");
+        if (nameEl) name = nameEl.textContent.trim();
+      }
+      if (name && !entry.name) entry.name = name;
+      if (!entry.colour) {
+        const rowColour = (el.getAttribute && el.getAttribute("data-colour")) ||
+          (el.style && el.style.getPropertyValue("--row-colour").trim());
+        if (rowColour) entry.colour = rowColour;
+      }
+      meta.set(cid, entry);
+    });
+    return meta;
+  }
+
+  function _renderOverlapGutter(body, annotations, overlayTop, lineHeight) {
+    let gutter = document.getElementById("ace-overlap-gutter");
+    if (!gutter) {
+      gutter = document.createElement("div");
+      gutter.id = "ace-overlap-gutter";
+      gutter.className = "ace-overlap-gutter";
+      gutter.setAttribute("aria-hidden", "true");
+      body.insertBefore(gutter, body.firstChild);
+    }
+    gutter.textContent = "";
+    if (!annotations || !annotations.length) return;
+
+    const sentences = body.querySelectorAll(".ace-sentence[data-start][data-end]");
+    if (!sentences.length) return;
+
+    const codeMeta = _buildCodeMetaLookup();
+    const frag = document.createDocumentFragment();
+    const MAX_DOTS = 3;
+    const lineMatchTol = Math.max(8, (Number.isFinite(lineHeight) ? lineHeight : 24) * 0.45);
+    const groups = [];
+
+    for (const sent of sentences) {
+      const sStart = Number(sent.dataset.start);
+      const sEnd = Number(sent.dataset.end);
+      if (!Number.isFinite(sStart) || !Number.isFinite(sEnd)) continue;
+
+      const codeIds = new Set();
+      for (const ann of annotations) {
+        if (ann.start < sEnd && ann.end > sStart) {
+          codeIds.add(ann.code_id);
+        }
+      }
+      if (codeIds.size < 1) continue;
+
+      // Place once beside the sentence's first visual line.
+      const rects = sent.getClientRects();
+      let firstRect = null;
+      for (const r of rects) {
+        if (r.width >= 1 && r.height >= 1) {
+          firstRect = r;
+          break;
+        }
+      }
+      if (!firstRect) continue;
+
+      const midY = (firstRect.top + firstRect.bottom) / 2 - overlayTop;
+      let group = null;
+      for (const existing of groups) {
+        if (Math.abs(existing.midY - midY) <= lineMatchTol) {
+          group = existing;
+          break;
+        }
+      }
+      if (!group) {
+        group = { midY: midY, codeRanges: new Map() };
+        groups.push(group);
+      }
+      for (const cid of codeIds) {
+        let ranges = group.codeRanges.get(cid);
+        if (!ranges) {
+          ranges = [];
+          group.codeRanges.set(cid, ranges);
+        }
+        ranges.push({ start: sStart, end: sEnd });
+      }
+    }
+
+    for (const group of groups) {
+      const ids = Array.from(group.codeRanges.keys());
+      const wrap = document.createElement("div");
+      wrap.className = "ace-overlap-dots";
+      wrap.style.top = Math.round(group.midY) + "px";
+      const labels = ids.map(function (cid) {
+        const info = codeMeta.get(cid);
+        return (info && info.name) || cid;
+      });
+      wrap.setAttribute(
+        "title",
+        ids.length + (ids.length === 1 ? " code: " : " codes: ") + labels.join(", ")
+      );
+
+      const shown = ids.slice(0, MAX_DOTS);
+      for (const cid of shown) {
+        const info = codeMeta.get(cid);
+        const dot = document.createElement("span");
+        dot.className = "ace-overlap-dot";
+        dot.style.backgroundColor = (info && info.colour) || "#546e7a";
+        dot.dataset.codeId = cid;
+        dot.dataset.sentRanges = JSON.stringify(group.codeRanges.get(cid));
+        dot.setAttribute("title", (info && info.name) || cid);
+        wrap.appendChild(dot);
+      }
+      if (ids.length > MAX_DOTS) {
+        const more = document.createElement("span");
+        more.className = "ace-overlap-more";
+        more.textContent = "+" + (ids.length - MAX_DOTS);
+        wrap.appendChild(more);
+      }
+      frag.appendChild(wrap);
+    }
+
+    gutter.appendChild(frag);
+  }
+
+  document.addEventListener("mouseover", function (evt) {
+    const dot = evt.target && evt.target.closest && evt.target.closest("#ace-overlap-gutter .ace-overlap-dot");
+    if (!dot) return;
+    const cid = dot.dataset.codeId;
+    if (!cid || !dot.dataset.sentRanges) return;
+    const dataEl = document.getElementById("ace-ann-data");
+    if (!dataEl) return;
+    let sentRanges;
+    let annotations;
+    try {
+      sentRanges = JSON.parse(dot.dataset.sentRanges);
+      annotations = JSON.parse(dataEl.dataset.annotations || "[]");
+    } catch (err) {
+      return;
+    }
+    const matching = [];
+    for (const sr of sentRanges) {
+      for (const a of annotations) {
+        if (a.code_id === cid && a.start < sr.end && a.end > sr.start) {
+          matching.push({
+            code_id: a.code_id,
+            start: Math.max(a.start, sr.start),
+            end: Math.min(a.end, sr.end),
+          });
+        }
+      }
+    }
+    _clearAppliedCodePreview();
+    document.querySelectorAll('.ace-applied-code-row[data-code-id="' + cid + '"]').forEach(function (row) {
+      row.classList.add("is-code-preview");
+    });
+    _renderAppliedCodePreviewRects(matching);
+  });
+
+  document.addEventListener("mouseout", function (evt) {
+    const dot = evt.target && evt.target.closest && evt.target.closest("#ace-overlap-gutter .ace-overlap-dot");
+    if (!dot) return;
+    if (evt.relatedTarget && dot.contains(evt.relatedTarget)) return;
+    _clearAppliedCodePreview();
+  });
+
   function _paintSvg() {
     const body = document.querySelector(".ace-text-body");
     if (!body) { _detachResizeObserver(); return; }
@@ -3298,6 +3464,7 @@
     if (!dataEl) return;
     const annotations = JSON.parse(dataEl.dataset.annotations || "[]");
     if (!annotations.length) {
+      _renderOverlapGutter(body, [], 0, 0);
       _attachResizeObserver(body);
       return;
     }
@@ -3339,9 +3506,9 @@
         _mergeRectsByLine(range.getClientRects(), paraBreakIndex), lineHeight, overlayRect.top
       );
       for (const line of lines) {
-        const x = Math.floor(line.left - overlayRect.left);
+        const x = Math.floor(line.left - overlayRect.left) - HL_PAD_X;
         const y = line.y;
-        const right = Math.ceil(line.right - overlayRect.left);
+        const right = Math.ceil(line.right - overlayRect.left) + HL_PAD_X;
         const bottom = line.bottom;
         const el = document.createElementNS("http://www.w3.org/2000/svg", "rect");
         el.setAttribute("fill", "transparent");
@@ -3351,11 +3518,14 @@
         el.setAttribute("y", y);
         el.setAttribute("width", right - x);
         el.setAttribute("height", bottom - y);
+        el.setAttribute("rx", HL_RADIUS);
+        el.setAttribute("ry", HL_RADIUS);
         highlightRects.appendChild(el);
       }
     }
 
     svg.appendChild(highlightRects);
+    _renderOverlapGutter(body, annotations, overlayRect.top, lineHeight);
 
     _attachResizeObserver(body);
   }
