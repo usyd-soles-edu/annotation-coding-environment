@@ -139,7 +139,7 @@ def start_server(binary: Path, directory: Path, *, label: str) -> PackagedServer
     try:
         process = subprocess.Popen(
             [
-                str(binary), "--port", str(port), "--launcher-token", token,
+                str(binary), "--port", str(port), f"--launcher-token={token}",
                 "--idle-timeout-seconds", "120", "--no-kill-stale",
             ],
             cwd=directory,
