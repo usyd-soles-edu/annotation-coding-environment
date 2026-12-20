@@ -15,8 +15,7 @@ from ace.services.agreement_types import (
 def _character_counts(dataset, coder_ids, code_names, **_kwargs):
     per_code = {name: Counter() for name in code_names}
     per_source = {}
-    source_sets = {name: {a.source_key for a in dataset.annotations if a.code_name == name}
-                   for name in code_names}
+    source_sets = {name: set() for name in code_names}
     for source in dataset.sources:
         rows = []
         for position in range(len(source.content_text)):
@@ -27,6 +26,8 @@ def _character_counts(dataset, coder_ids, code_names, **_kwargs):
                     and ann.code_name == name and ann.start_offset <= position < ann.end_offset
                     for ann in dataset.annotations
                 ))
+                if masks[name]:
+                    source_sets[name].add(source.source_key)
             if any(masks.values()):
                 rows.append(masks)
         if rows:

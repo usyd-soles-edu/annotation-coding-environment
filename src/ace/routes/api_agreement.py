@@ -155,7 +155,7 @@ async def agreement_export_results(request: Request):
         "code", "percent_agreement",
         "krippendorffs_alpha", "cohens_kappa", "fleiss_kappa",
         "congers_kappa", "gwets_ac1", "brennan_prediger",
-        "n_sources", "n_positions",
+        "n_sources", "n_positions", "n_coded_positions",
     ])
 
     def _fmt(v):
@@ -177,6 +177,7 @@ async def agreement_export_results(request: Request):
             _fmt(m.brennan_prediger),
             m.n_sources,
             m.n_positions,
+            "" if m.n_coded_positions is None else m.n_coded_positions,
         ])
 
     # Overall row
@@ -195,6 +196,7 @@ async def agreement_export_results(request: Request):
         _fmt(o.brennan_prediger),
         result.n_sources,
         o.n_positions,
+        "" if o.n_coded_positions is None else o.n_coded_positions,
     ])
 
     return Response(

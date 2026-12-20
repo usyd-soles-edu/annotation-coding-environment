@@ -19,7 +19,8 @@ Per-code status is determined by the code's AC1 value:
 | ≥ 0.80 | Reliable | Green | AC1 ≥ 0.80 corresponded to true reliability ≥ 0.75 in Zhao et al.'s simulation. |
 | 0.60–0.79 | Tentative | Amber | Moderate true reliability. Tentative conclusions only. |
 | < 0.60 | Unreliable | Red | True reliability likely below acceptable thresholds. |
-| < 50 coded positions | Insufficient data | Grey | Too few observations for any metric to be meaningful. |
+| < 50 coded positions | Insufficient data | Grey | Too few positive observations (positions assigned by at least one coder) for the verdict to be meaningful. |
+| 0 coded positions | Not used | Grey | No coder applied the code; agreement reflects shared absence only. |
 
 These thresholds are calibrated to AC1's empirical behaviour, not the Landis & Koch (1977) scale, which was designed for kappa and would be misleading if applied to AC1 (AC1 produces systematically higher values than kappa).
 
@@ -41,16 +42,18 @@ ACE flags the paradox with a "paradox" badge in the status column and provides a
 
 The overall verdict card colour is determined by the pooled overall AC1. The guidance text adapts based on the distribution of per-code statuses:
 
-- **Green (all reliable):** Codebook is working well, proceed with coding.
+- **Green (all assessed reliable):** If all codes were assessed, the codebook is working well. If some codes are not used or insufficient, ACE limits the claim to the assessed codes and reports how many could not be assessed.
 - **Green (some tentative):** Strong overall but some codes need boundary refinement.
 - **Amber (no unreliable):** Tentative range, review definitions before proceeding.
 - **Amber (some unreliable):** Moderate overall, specific codes need revision.
 - **Red:** Codebook needs significant revision, with a concrete 3-step recommendation.
-- **Grey:** Insufficient data to assess.
+- **Grey:** Insufficient data to assess (including when pooled compared positions are inflated by shared absence across many unused or insufficient codes).
 
 ## Insufficient Data Threshold
 
-A code with fewer than 50 coded character positions is classified as "insufficient data" regardless of its metric values. At low sample sizes, all agreement metrics become unstable and unreliable — reporting a verdict would be misleading.
+ACE distinguishes **compared positions** (`n_positions`, which includes shared absence across the compared span) from **coded positions** (`n_coded_positions`, positions assigned by at least one coder).
+
+A code with zero coded positions is classified as "not used", because perfect agreement reflects shared absence only and does not validate the code. A code (or pooled overall / pairwise result) with fewer than 50 coded positions is classified as "insufficient data" regardless of its metric values, and the overall verdict card also stays grey when no individual code meets the threshold.
 
 ## References
 

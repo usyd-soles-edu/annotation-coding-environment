@@ -28,11 +28,6 @@ def _build_sparse_counts(
     source_by_key = {s.source_key: s for s in dataset.sources}
 
     code_source_sets: dict[str, set[str]] = {name: set() for name in code_names}
-    for ann_i, ann in enumerate(dataset.annotations):
-        if cancel_check and ann_i % 1024 == 0:
-            cancel_check()
-        if ann.code_name in code_source_sets:
-            code_source_sets[ann.code_name].add(ann.source_key)
 
     annotations_by_source: dict[str, list] = defaultdict(list)
     for ann_i, ann in enumerate(dataset.annotations):
@@ -70,6 +65,7 @@ def _build_sparse_counts(
             end = max(0, min(ann.end_offset, text_len))
             if end <= start:
                 continue
+            code_source_sets[ann.code_name].add(source.source_key)
             events[start].append((1, code_index[ann.code_name], coder_bit[ann.coder_id]))
             events[end].append((-1, code_index[ann.code_name], coder_bit[ann.coder_id]))
 
@@ -276,14 +272,18 @@ def _compute_metrics_from_counts(
     pattern_counts = _counts_to_rating_patterns(counts, len(coder_ids))
     n_units = sum(pattern_counts.values())
     if n_units == 0:
-        return CodeMetrics(percent_agreement=0.0, n_positions=0)
+        return CodeMetrics(percent_agreement=0.0, n_positions=0, n_coded_positions=0)
 
+    n_coded = sum(
+        count for ratings, count in pattern_counts.items() if any(ratings)
+    )
     n_coders = len(coder_ids)
     cohens_k = _cohens_kappa_from_counts(pattern_counts, n_units) if n_coders == 2 else None
 
     return CodeMetrics(
         percent_agreement=_percent_agreement_from_counts(pattern_counts, n_units, n_coders),
         n_positions=n_units,
+        n_coded_positions=n_coded,
         cohens_kappa=cohens_k,
         krippendorffs_alpha=_krippendorffs_alpha_from_counts(pattern_counts),
         fleiss_kappa=_fleiss_kappa_from_counts(pattern_counts, n_units, n_coders),

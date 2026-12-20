@@ -195,3 +195,28 @@ def test_pairwise_returns_full_code_metrics_for_3_coders():
     assert metrics_12 is not None
     assert metrics_12.cohens_kappa > 0.9
     assert metrics_12.percent_agreement > 0.9
+
+
+def test_n_coded_positions_and_source_count_ignore_invalid_spans():
+    sources = [MatchedSource(source_key="h1", display_id="S1", content_text="a" * 20)]
+    coders = [
+        CoderInfo(id="c1", label="Alice", source_file="a.ace"),
+        CoderInfo(id="c2", label="Bob", source_file="b.ace"),
+    ]
+    codes = [
+        MatchedCode(name="Used", present_in={"c1", "c2"}),
+        MatchedCode(name="EmptyOnly", present_in={"c1", "c2"}),
+    ]
+    annotations = [
+        MatchedAnnotation(source_key="h1", coder_id="c1", code_name="Used", start_offset=0, end_offset=5),
+        MatchedAnnotation(source_key="h1", coder_id="c2", code_name="Used", start_offset=0, end_offset=5),
+        MatchedAnnotation(source_key="h1", coder_id="c1", code_name="EmptyOnly", start_offset=5, end_offset=5),
+        MatchedAnnotation(source_key="missing", coder_id="c1", code_name="EmptyOnly", start_offset=0, end_offset=5),
+    ]
+    result = compute_agreement(_make_dataset(sources, coders, codes, annotations))
+    assert result.per_code["Used"].n_positions == 5
+    assert result.per_code["Used"].n_coded_positions == 5
+    assert result.per_code["Used"].n_sources == 1
+    assert result.per_code["EmptyOnly"].n_positions == 5
+    assert result.per_code["EmptyOnly"].n_coded_positions == 0
+    assert result.per_code["EmptyOnly"].n_sources == 0

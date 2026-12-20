@@ -65,8 +65,10 @@
 </div>
 <p class="ace-verdict-basis">
   <strong>How status is set:</strong> ACE uses Gwet's AC1: reliable at 0.80 or above,
-  tentative from 0.60 to below 0.80, and unreliable below 0.60. Fewer than 50 coded positions
-  or an unavailable AC1 gives insufficient data. The overall AC1 pools positions
+  tentative from 0.60 to below 0.80, and unreliable below 0.60. Codes with no
+  annotations are marked not used; fewer than 50 coded positions (positions assigned
+  by at least one coder) or an unavailable AC1 gives insufficient data. Total
+  compared positions also include shared absence. The overall AC1 pools positions
   across codes; it is not an average of per-code scores. Alpha and % agreement
   are shown for comparison, but do not set the status. ACE uses AC1 because sparse
   text coding can make alpha and kappa underestimate agreement (Zhao et al., 2022).
@@ -207,7 +209,7 @@
     <div class="ace-methodology-note">
       <strong>How verdicts are computed.</strong>
       Status is based on Gwet's AC1, which simulation studies show tracks true reliability more accurately than alpha or kappa under the prevalence conditions typical of text annotation (Zhao et al., 2022).
-      Thresholds: reliable at 0.80 or above, tentative from 0.60 to below 0.80, unreliable below 0.60; fewer than 50 positions gives insufficient data.
+      Thresholds: reliable at 0.80 or above, tentative from 0.60 to below 0.80, unreliable below 0.60; no annotations gives not used, and fewer than 50 coded positions (assigned by at least one coder, excluding shared-absence-only positions) gives insufficient data.
       When alpha appears low despite high agreement, ACE checks for the prevalence paradox (Feinstein &amp; Cicchetti, 1990) and flags it in the per-code guidance.
       For full details including threshold derivation and paradox detection algorithm, download the methodology document from the export buttons at the top of the page.
     </div>

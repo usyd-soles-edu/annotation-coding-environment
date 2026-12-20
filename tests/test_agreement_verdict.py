@@ -317,3 +317,94 @@ def test_results_explain_ac1_and_flag_pair_below_pooled_status():
     result.pairwise[("a", "c")] = _make_metrics(ac1=0.86)
     html_with_reliable_pairs = _render_agreement_results(result, dataset, loader, env)
     assert "Pairwise check:" not in html_with_reliable_pairs
+
+
+def test_unused_and_rare_codes_do_not_receive_reliable_verdict():
+    from ace.services.agreement_computer import compute_agreement
+    from ace.services.agreement_types import MatchedAnnotation, MatchedSource
+
+    dataset = AgreementDataset(
+        sources=[MatchedSource("s1", "S1", "x" * 100)],
+        coders=[CoderInfo("a", "Alice", "a.ace"), CoderInfo("b", "Bob", "b.ace")],
+        codes=[
+            MatchedCode("Used", {"a", "b"}),
+            MatchedCode("Rare", {"a", "b"}),
+            MatchedCode("Unused", {"a", "b"}),
+        ],
+        annotations=[
+            MatchedAnnotation("s1", "a", "Used", 0, 100),
+            MatchedAnnotation("s1", "b", "Used", 0, 100),
+            MatchedAnnotation("s1", "a", "Rare", 0, 1),
+            MatchedAnnotation("s1", "b", "Rare", 0, 1),
+        ],
+        warnings=[],
+    )
+    result = compute_agreement(dataset)
+    verdicts = {name: classify_code(m) for name, m in result.per_code.items()}
+
+    assert verdicts["Used"].status == "reliable"
+    assert verdicts["Rare"].status == "insufficient"
+    assert verdicts["Rare"].colour == "grey"
+    assert "1 coded positions (out of 100 compared positions)" in verdicts["Rare"].guidance
+    assert verdicts["Unused"].status == "not used"
+    assert verdicts["Unused"].colour == "grey"
+    assert "shared absence only" in verdicts["Unused"].guidance
+    assert "0 of 100 positions coded" in verdicts["Unused"].metadata_line
+
+    overall = classify_overall(result, verdicts)
+    assert overall.colour == "green"
+    text = " ".join(p for p in overall.paragraphs if isinstance(p, str))
+    assert "1 assessed code" in text
+    assert "1 not used, 1 insufficient" in text
+    assert "across all codes" not in text
+
+
+def test_overall_refuses_strong_agreement_when_every_code_is_insufficient():
+    from ace.services.agreement_computer import compute_agreement
+    from ace.services.agreement_types import MatchedAnnotation, MatchedSource
+
+    code_names = [f"C{i}" for i in range(100)]
+    dataset = AgreementDataset(
+        sources=[MatchedSource("s1", "S1", "x" * 100)],
+        coders=[CoderInfo("a", "Alice", "a.ace"), CoderInfo("b", "Bob", "b.ace")],
+        codes=[MatchedCode(name, {"a", "b"}) for name in code_names],
+        annotations=[
+            MatchedAnnotation("s1", "a", "C0", 0, 1),
+            MatchedAnnotation("s1", "b", "C0", 0, 1),
+        ],
+        warnings=[],
+    )
+    result = compute_agreement(dataset)
+    verdicts = {name: classify_code(m) for name, m in result.per_code.items()}
+
+    assert result.overall.n_positions == 100
+    assert result.overall.n_coded_positions == 1
+    assert all(v.colour == "grey" for v in verdicts.values())
+    assert classify_code(result.overall).status == "insufficient"
+    overall = classify_overall(result, verdicts)
+    assert overall.colour == "grey"
+    assert overall.title == "Not enough data"
+
+
+def test_pairwise_uses_coded_position_minimum():
+    metrics = _make_metrics(ac1=1.0, n_positions=100)
+    metrics.n_coded_positions = 1
+    verdict = classify_code(metrics, pairwise=True)
+    assert verdict.status == "insufficient"
+    assert verdict.colour == "grey"
+
+
+def test_overall_amber_without_amber_or_red_codes_omits_empty_list():
+    result = AgreementResult(
+        overall=_make_metrics(ac1=0.70, n_positions=120),
+        per_code={"A": _make_metrics(ac1=0.90, n_positions=60)},
+        per_source={},
+        pairwise={},
+        n_coders=2,
+        n_sources=1,
+        n_codes=1,
+    )
+    verdicts = {"A": classify_code(result.per_code["A"])}
+    overall = classify_overall(result, verdicts)
+    assert overall.colour == "amber"
+    assert _code_lists(overall) == []
