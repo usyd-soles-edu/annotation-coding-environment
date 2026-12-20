@@ -962,6 +962,8 @@ async def import_codebook_preview_path(
                 detected.get("definition"),
                 detected.get("colour"),
             )
+    except ValueError as exc:
+        return _oob_status(str(exc))
     except Exception:
         return _oob_status("Could not parse that codebook CSV. Check the columns and try again.")
 
@@ -1061,6 +1063,24 @@ async def import_codebook_preview_map(
                 definition_column,
                 colour_column,
             )
+    except ValueError as exc:
+        safe_err = html.escape(str(exc))
+        err_html = f'<div class="ace-codebook-import-empty">{safe_err}</div>'
+        return JSONResponse(
+            {
+                "preview_html": err_html,
+                "review_html": err_html,
+                "skipped_html": err_html,
+                "codes_json": "[]",
+                "new_count": 0,
+                "exists_count": 0,
+                "skipped_count": 0,
+                "row_count": 0,
+                "summary": "Preview failed",
+                "import_label": "Import 0 codes",
+                "disabled": True,
+            }
+        )
     except Exception:
         return JSONResponse(
             {

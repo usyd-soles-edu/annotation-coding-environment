@@ -591,6 +591,18 @@ def _detect_codebook_columns(fieldnames: list[str]) -> dict[str, str | None]:
     return detected
 
 
+def _validate_codebook_headings(fieldnames: list[str]) -> None:
+    seen: set[str] = set()
+    for column in fieldnames:
+        key = _normalise_column_name(column)
+        if key in seen:
+            raise ValueError(
+                f"Duplicate column heading {column!r}. "
+                "Give each column a unique heading and try again."
+            )
+        seen.add(key)
+
+
 def _read_codebook_csv(
     path: str | Path, row_limit: int | None = None
 ) -> tuple[list[str], list[dict]]:
@@ -602,6 +614,7 @@ def _read_codebook_csv(
                 fieldnames = reader.fieldnames
                 if fieldnames is None:
                     return [], []
+                _validate_codebook_headings(list(fieldnames))
                 rows = []
                 if row_limit is None:
                     rows = list(reader)

@@ -2806,3 +2806,36 @@ def test_set_parent_route_respects_target_order(client_with_codes):
     finally:
         conn.close()
     assert [row["id"] for row in rows] == [first, moving_folder, second]
+
+
+def test_codebook_preview_routes_report_duplicate_headings(
+    client_with_sources_no_codes, tmp_path
+):
+    client = client_with_sources_no_codes
+    csv_path = tmp_path / "dup-codebook.csv"
+    csv_path.write_text(
+        "name,definition,definition\nTheme,Important original definition,\n",
+        encoding="utf-8",
+    )
+
+    preview = client.post(
+        "/api/codes/import/preview-path",
+        data={"path": str(csv_path)},
+    )
+    assert preview.status_code == 200
+    assert "Duplicate column heading" in preview.text
+    assert "<dialog" not in preview.text
+
+    mapped = client.post(
+        "/api/codes/import/preview-map",
+        data={
+            "path": str(csv_path),
+            "name_column": "name",
+            "definition_column": "definition",
+        },
+    )
+    assert mapped.status_code == 200
+    payload = mapped.json()
+    assert payload["disabled"] is True
+    assert payload["codes_json"] == "[]"
+    assert "Duplicate column heading" in payload["preview_html"]
