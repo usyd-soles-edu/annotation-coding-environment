@@ -75,6 +75,10 @@ memory issue,Barriers,A memory-related difficulty.
 
 ACE creates folders from the folder or group column, then places each code inside the matching folder.
 
+Every column needs its own unique heading. ACE stops before previewing if two columns share a name so nothing is accidentally overwritten.
+
+Exporting a codebook with nested folders keeps the full folder structure, so reimporting it into another project rebuilds your folders as they were. Long code definitions import and export normally too.
+
 The sample codebook uses these columns:
 
 - **`name`**

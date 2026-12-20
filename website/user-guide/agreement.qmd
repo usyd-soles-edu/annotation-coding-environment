@@ -22,12 +22,15 @@ Agreement is a diagnostic tool. Use it to find codes that need discussion or cle
 
 ACE reports Gwet's AC1.
 
-Interpretation bands:
+Interpretation bands (based on Gwet's AC1)
 
-- Reliable: 0.80 or higher
-- Tentative: 0.60 to 0.79
-- Unreliable: below 0.60
-- Insufficient: fewer than 50 coded positions
+- **Reliable** at 0.80 or higher
+- **Tentative** from 0.60 to 0.79
+- **Unreliable** below 0.60
+- **Insufficient** when not enough text has been coded with this code yet (fewer than 50 positions)
+- **Not used** when nobody applied this code in the compared sources
+
+Click a row to see how much text was actually coded. If no individual code has enough coding behind it, the overall summary stays **Insufficient** instead of overstating agreement.
 
 High agreement does not prove the codebook is good. Low agreement does not prove the coding is wrong. Use the result to guide review.
 

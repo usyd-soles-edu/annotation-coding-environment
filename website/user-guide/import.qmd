@@ -18,7 +18,7 @@ Your spreadsheet needs:
 
 Extra columns are optional. ACE keeps them with each source and includes them again when you [export annotations](export.qmd).
 
-For CSV files, ACE preserves source labels and coding text as written, including leading zeros, decimal notation, and spaces. Other columns are stored as metadata; numeric-looking CSV metadata may be stored as numbers. Excel imports use the workbook's cell values.
+For CSV files, ACE preserves source labels and coding text as written, including leading zeros, decimal notation, and spaces. Other columns are stored as metadata; numeric-looking CSV metadata may be stored as numbers. Excel imports use the workbook's cell values. Time, date, and duration cells in Excel are kept as readable text. Very long transcripts in CSV files are supported too.
 
 Example:
 
@@ -36,7 +36,7 @@ Steps:
 4. **Tick the text columns** to code. Ticking more than one adds a labelled section for each column to every source.
 5. **Check the preview.** It shows a sample source with its label and selected text; use the refresh button to see another. Your column choices stay as they are while you look.
 6. **Choose Import.** ACE shows how many rows it has processed. You can choose **Cancel import** while it runs; ACE rolls back the batch, so no sources from that import are added.
-7. **Start coding** when the import completes.
+7. **Start coding** when the import completes. If your project already has sources and you change your mind about adding more, you can go back to the summary or choose **Start coding anyway**.
 
 ### Section headings
 
@@ -44,7 +44,7 @@ When a source has several text columns, the column name becomes a heading above 
 
 ### Skipped rows and mistakes
 
-Rows whose label already exists in the project are skipped. Fully blank rows are skipped too. If an import goes wrong, use **Remove last import** on the import screen to remove that batch.
+Rows whose label already exists in the project are skipped. Fully blank rows are skipped too. Identical duplicate responses in a CSV are skipped automatically as well. If an import goes wrong, use **Remove last import** on the import screen to remove that batch.
 
 Earlier ACE versions could change numeric-looking CSV labels, such as `1.00` to `1.0`. Reimporting the original CSV into a project created with one of those versions may add a second source because its original label differs from the stored one. Before reimporting, back up the project, compare its existing labels and text with the CSV, and import only genuinely new rows until any differences have been reconciled. ACE does not automatically change existing sources or annotations.
 

@@ -14,7 +14,7 @@ Open ACE. The front page gives you the main project actions.
 
 ![ACE landing page showing project actions](assets/guide/landing.png)
 
-Choose **New project** to create a local `.ace` file, or **Open project** to reopen an existing one.
+Choose **New project** and pick where to save the `.ace` file. ACE creates it and takes you straight to importing sources. Choose **Open project**, or drag an `.ace` file onto the home screen, to reopen an existing project.
 
 Keep the `.ace` file somewhere you can back up. If your team has multiple coders, each coder usually works in their own copy.
 

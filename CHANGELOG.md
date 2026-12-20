@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 1.9.0
+
+### Added
+
+- **Simpler project setup.** Pick a save location once when starting a project to go straight to importing sources. You can also jump back to the summary or start coding anytime.
+- **Drag to open.** Drag an `.ace` file onto the home screen to open it.
+- **Markers for coded sentences.** Coded sentences now show colour dot(s) in the left margin. Hover over a dot to highlight that sentence and see its code.
+- **Not used agreement status.** Codes that nobody applied are now labelled **Not used** instead of **Reliable**, and each code shows how much text was actually coded.
+
+### Changed
+
+- **Cleaner look and colours.** Refreshed the home and import screens, muted the keyboard shortcut badges, and spread new code colours across distinct hues so highlights are easier to tell apart.
+- **Tidier highlights.** Highlights share a consistent height with rounded corners, and coding neighbouring sentences with the same code joins them into one highlight.
+- **Full folder structure in codebook exports.** Exporting and reimporting a codebook with nested folders now keeps the whole folder tree intact.
+- **Much larger CSV imports.** Long transcripts and long code definitions now import without hitting the old size limit.
+- **Faster across the app.** Importing large spreadsheets, coding, wording cues, reviewing coded text, exporting, and checking agreement all involve less waiting.
+
+### Fixed
+
+- **Agreement verdicts.** Stopped the overall result from claiming strong agreement when individual codes do not have enough coding behind them.
+- **Excel imports.** Time, date, and duration columns now import properly instead of failing at the end.
+- **Codebook CSV edge cases.** Duplicate column headings are caught before anything gets dropped, and very large codebooks export cleanly.
+- **Editing and multi-window safety.** Stopped undo, redo, and simultaneous folder moves from creating broken links or loops when the same project is open in two windows. Audit edits typed while a save is still finishing are also kept.
+- **Duplicate spreadsheet rows.** Identical CSV rows are skipped automatically instead of doubling up.
+
 ## 1.8.0
 
 ### Changes

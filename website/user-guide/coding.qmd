@@ -64,7 +64,9 @@ For a code with a two-letter shortcut, press `;` followed by those letters. This
 
 If wording cues are turned on, use them as prompts to check the codebook. Apply a code only when it fits your interpretation of the passage.
 
-If the same code is applied to overlapping text, ACE merges the overlapping spans into a single annotation for that code.
+If you apply the same code to overlapping text or to neighbouring sentences in the same paragraph, ACE joins them into one continuous highlight. Separate words inside the same sentence and passages in different paragraphs stay separate.
+
+Coded sentences show colour dot(s) in the left margin beside their first line. Hover over a dot to highlight that sentence and see which code it belongs to.
 
 ## Review applied codes
 
