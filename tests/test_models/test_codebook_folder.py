@@ -233,3 +233,95 @@ def test_restore_folder_relinks_children(conn):
         "SELECT parent_id FROM codebook_code WHERE id = ?", (cid,)
     ).fetchone()[0]
     assert child_parent == fid
+
+
+def test_simultaneous_folder_moves_cannot_create_cycle(tmp_path):
+    """Issue #366: concurrent A -> B and B -> A serialize under BEGIN IMMEDIATE."""
+    import sqlite3
+    import threading
+
+    from ace.models.codebook import add_folder, move_code_to_parent
+    from ace.models.codebook_invariants import InvariantError
+
+    db_path = tmp_path / "race.ace"
+    setup_conn = create_project(str(db_path), "Race")
+    folder_a = add_folder(setup_conn, "A")
+    folder_b = add_folder(setup_conn, "B")
+    setup_conn.close()
+
+    class CoordinatedConnection(sqlite3.Connection):
+        begin_attempted: threading.Event | None = None
+        validation_reached: threading.Event | None = None
+        release_validation: threading.Event | None = None
+
+        def execute(self, sql, parameters=(), /):
+            stmt = " ".join(sql.split())
+            if stmt == "BEGIN IMMEDIATE" and self.begin_attempted is not None:
+                self.begin_attempted.set()
+            if (
+                "SELECT parent_id FROM codebook_code WHERE id = ?" in stmt
+                and self.validation_reached is not None
+            ):
+                self.validation_reached.set()
+                if self.release_validation is not None:
+                    self.release_validation.wait(timeout=5)
+            return super().execute(sql, parameters)
+
+    def open_coord():
+        c = sqlite3.connect(
+            str(db_path), timeout=5, check_same_thread=False, factory=CoordinatedConnection
+        )
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA foreign_keys = ON")
+        c.execute("PRAGMA journal_mode = WAL")
+        return c
+
+    first_validating = threading.Event()
+    release_first = threading.Event()
+    second_begun = threading.Event()
+
+    c1 = open_coord()
+    c1.validation_reached = first_validating
+    c1.release_validation = release_first
+    c2 = open_coord()
+    c2.begin_attempted = second_begun
+
+    outcomes: dict[str, str] = {}
+
+    def run_move(label, conn, src, dst):
+        try:
+            move_code_to_parent(conn, src, dst)
+            outcomes[label] = "ok"
+        except InvariantError:
+            outcomes[label] = "cycle"
+
+    t1 = threading.Thread(target=run_move, args=("t1", c1, folder_a, folder_b))
+    t2 = threading.Thread(target=run_move, args=("t2", c2, folder_b, folder_a))
+    try:
+        t1.start()
+        assert first_validating.wait(timeout=5)
+        t2.start()
+        assert second_begun.wait(timeout=5)
+        # Second move must wait on BEGIN IMMEDIATE while first holds the lock.
+        t2.join(timeout=0.1)
+        assert t2.is_alive()
+    finally:
+        release_first.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        c1.close()
+        c2.close()
+
+    assert outcomes == {"t1": "ok", "t2": "cycle"}
+
+    check = sqlite3.connect(str(db_path))
+    check.row_factory = sqlite3.Row
+    try:
+        rows = {
+            r["id"]: r["parent_id"]
+            for r in check.execute("SELECT id, parent_id FROM codebook_code").fetchall()
+        }
+        assert rows[folder_a] == folder_b
+        assert rows[folder_b] is None
+    finally:
+        check.close()

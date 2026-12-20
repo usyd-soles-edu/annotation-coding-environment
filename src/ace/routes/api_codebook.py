@@ -213,19 +213,20 @@ async def set_code_parent_route(
         target_order = []
 
     with _project_db(request) as conn:
-        prev = conn.execute(
-            "SELECT parent_id FROM codebook_code WHERE id = ?", (code_id,)
-        ).fetchone()
-        if prev is None:
-            raise HTTPException(status_code=404, detail=f"code {code_id} not found")
-        prev_parent = prev["parent_id"]
-
-        # Snapshot orderings BEFORE the move so undo can restore sibling
-        # sort_orders that move_code_to_parent renumbered.
-        prev_source_ordering = _scope_ordering(conn, prev_parent)
-        prev_dest_ordering = _scope_ordering(conn, new_parent)
-
+        conn.execute("BEGIN IMMEDIATE")
         try:
+            prev = conn.execute(
+                "SELECT parent_id FROM codebook_code WHERE id = ?", (code_id,)
+            ).fetchone()
+            if prev is None:
+                raise HTTPException(status_code=404, detail=f"code {code_id} not found")
+            prev_parent = prev["parent_id"]
+
+            # Snapshot orderings BEFORE the move so undo can restore sibling
+            # sort_orders that move_code_to_parent renumbered.
+            prev_source_ordering = _scope_ordering(conn, prev_parent)
+            prev_dest_ordering = _scope_ordering(conn, new_parent)
+
             _move_code_to_parent_no_commit(conn, code_id, new_parent)
             for i, item_id in enumerate(target_order):
                 conn.execute(
@@ -234,6 +235,8 @@ async def set_code_parent_route(
                     "AND ((? IS NULL AND parent_id IS NULL) OR parent_id = ?)",
                     (i, item_id, new_parent, new_parent),
                 )
+            new_source_ordering = _scope_ordering(conn, prev_parent)
+            new_dest_ordering = _scope_ordering(conn, new_parent)
             conn.commit()
         except InvariantError as e:
             conn.rollback()
@@ -241,9 +244,6 @@ async def set_code_parent_route(
         except Exception:
             conn.rollback()
             raise
-
-        new_source_ordering = _scope_ordering(conn, prev_parent)
-        new_dest_ordering = _scope_ordering(conn, new_parent)
 
         _get_undo_manager(request).record_move_parent(
             code_id=code_id,
@@ -394,45 +394,51 @@ async def cut_paste_route(
     `target_id` is either a folder id (move into that folder) or a code id
     (move into the same scope as that code).
     """
-    from ace.models.codebook import InvariantError, move_code_to_parent
+    from ace.models.codebook import InvariantError, _move_code_to_parent_no_commit
 
     coder_id = _require_coder(request)
 
     with _project_db(request) as conn:
-        # Empty target_id means "paste to root scope" — the context menu
-        # uses this to surface the top-level paste target. Fall through to
-        # the row lookup only when an actual id is supplied.
-        if target_id == "":
-            new_parent: str | None = None
-        else:
-            target = conn.execute(
-                "SELECT id, kind, parent_id FROM codebook_code "
-                "WHERE id = ? AND deleted_at IS NULL",
-                (target_id,),
-            ).fetchone()
-            if target is None:
-                raise HTTPException(status_code=404, detail="target_id not found")
-            if target["kind"] == "folder":
-                new_parent = target["id"]
-            else:
-                new_parent = target["parent_id"]
-
-        prev = conn.execute(
-            "SELECT parent_id FROM codebook_code WHERE id = ?", (code_id,)
-        ).fetchone()
-        if prev is None:
-            raise HTTPException(status_code=404, detail="code_id not found")
-        prev_parent = prev["parent_id"]
-
-        # Snapshot orderings BEFORE the move so undo can restore sibling
-        # sort_orders that move_code_to_parent renumbered.
-        prev_source_ordering = _scope_ordering(conn, prev_parent)
-        prev_dest_ordering = _scope_ordering(conn, new_parent)
-
+        conn.execute("BEGIN IMMEDIATE")
         try:
-            move_code_to_parent(conn, code_id, new_parent)
+            # Empty target_id means "paste to root scope" — the context menu
+            # uses this to surface the top-level paste target. Fall through to
+            # the row lookup only when an actual id is supplied.
+            if target_id == "":
+                new_parent: str | None = None
+            else:
+                target = conn.execute(
+                    "SELECT id, kind, parent_id FROM codebook_code "
+                    "WHERE id = ? AND deleted_at IS NULL",
+                    (target_id,),
+                ).fetchone()
+                if target is None:
+                    raise HTTPException(status_code=404, detail="target_id not found")
+                if target["kind"] == "folder":
+                    new_parent = target["id"]
+                else:
+                    new_parent = target["parent_id"]
+
+            prev = conn.execute(
+                "SELECT parent_id FROM codebook_code WHERE id = ?", (code_id,)
+            ).fetchone()
+            if prev is None:
+                raise HTTPException(status_code=404, detail="code_id not found")
+            prev_parent = prev["parent_id"]
+
+            # Snapshot orderings BEFORE the move so undo can restore sibling
+            # sort_orders that move_code_to_parent renumbered.
+            prev_source_ordering = _scope_ordering(conn, prev_parent)
+            prev_dest_ordering = _scope_ordering(conn, new_parent)
+
+            _move_code_to_parent_no_commit(conn, code_id, new_parent)
+            conn.commit()
         except InvariantError as e:
+            conn.rollback()
             raise HTTPException(status_code=400, detail=str(e))
+        except Exception:
+            conn.rollback()
+            raise
 
         _get_undo_manager(request).record_move_parent(
             code_id=code_id,
