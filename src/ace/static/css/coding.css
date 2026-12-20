@@ -1047,7 +1047,7 @@ body[data-chord-buffer] .ace-ht-chip--chord:not(.ace-chord-match) {
   max-width: var(--ace-coding-text-width);
   margin-left: auto;
   margin-right: auto;
-  padding: var(--ace-space-6) var(--ace-space-8);
+  padding: var(--ace-space-6) var(--ace-space-8) var(--ace-space-6) 44px;
   outline: none;
   line-height: 2;
   font-size: var(--ace-font-size-base);
@@ -1198,9 +1198,55 @@ body[data-chord-buffer] .ace-ht-chip--chord:not(.ace-chord-match) {
 /* Elevate every non-overlay direct child above the SVG so non-sentence
    siblings (source_text fallback <p>, .ace-para-break spans, etc.) aren't
    obscured by the absolutely-positioned overlay. */
-.ace-text-body > :not(svg#ace-hl-overlay) {
+.ace-text-body > :not(svg#ace-hl-overlay):not(#ace-overlap-gutter) {
   position: relative;
   z-index: 1;
+}
+
+/* Left-gutter colour dots shown only on visual lines with 2+ distinct codes.
+   Positioned outside .ace-text-body so text offsets, selection, and heading
+   brackets stay completely untouched. */
+#ace-overlap-gutter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -34px;
+  width: 26px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ace-overlap-dots {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.ace-overlap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: transform 0.1s ease;
+}
+
+.ace-overlap-dot:hover {
+  transform: scale(1.28);
+}
+
+.ace-overlap-more {
+  font-family: var(--ace-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ace-ink-muted);
+  margin-left: 1px;
 }
 
 rect.ace-flash {

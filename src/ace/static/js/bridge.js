@@ -3271,6 +3271,159 @@
    * Range per annotation, normalises getClientRects() into per-line rects,
    * and emits one <rect class="ace-hl-{cid}"> element per visual line.
    */
+  function _buildCodeMetaLookup() {
+    const meta = new Map();
+    const styleEl = document.getElementById("code-colours");
+    if (styleEl && styleEl.textContent) {
+      const re = /rect\.ace-hl-([^\s{]+)\s*\{[^}]*fill:\s*rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g;
+      let match;
+      while ((match = re.exec(styleEl.textContent)) !== null) {
+        const cid = match[1];
+        meta.set(cid, {
+          name: "",
+          colour: "rgb(" + match[2] + ", " + match[3] + ", " + match[4] + ")",
+        });
+      }
+    }
+    document.querySelectorAll("[data-code-id]").forEach(function (el) {
+      const cid = el.getAttribute("data-code-id");
+      if (!cid) return;
+      const entry = meta.get(cid) || { name: "", colour: "" };
+      let name = el.getAttribute("data-code-name");
+      if (!name) {
+        const nameEl = el.querySelector && el.querySelector(".ace-applied-code-name");
+        if (nameEl) name = nameEl.textContent.trim();
+      }
+      if (name && !entry.name) entry.name = name;
+      if (!entry.colour) {
+        const rowColour = (el.getAttribute && el.getAttribute("data-colour")) ||
+          (el.style && el.style.getPropertyValue("--row-colour").trim());
+        if (rowColour) entry.colour = rowColour;
+      }
+      meta.set(cid, entry);
+    });
+    return meta;
+  }
+
+  function _renderOverlapGutter(body, annotations, overlayTop) {
+    let gutter = document.getElementById("ace-overlap-gutter");
+    if (!gutter) {
+      gutter = document.createElement("div");
+      gutter.id = "ace-overlap-gutter";
+      gutter.className = "ace-overlap-gutter";
+      gutter.setAttribute("aria-hidden", "true");
+      body.insertBefore(gutter, body.firstChild);
+    }
+    gutter.textContent = "";
+    if (!annotations || !annotations.length) return;
+
+    const sentences = body.querySelectorAll(".ace-sentence[data-start][data-end]");
+    if (!sentences.length) return;
+
+    const codeMeta = _buildCodeMetaLookup();
+    const frag = document.createDocumentFragment();
+    const MAX_DOTS = 3;
+
+    for (const sent of sentences) {
+      const sStart = Number(sent.dataset.start);
+      const sEnd = Number(sent.dataset.end);
+      if (!Number.isFinite(sStart) || !Number.isFinite(sEnd)) continue;
+
+      const codeIds = new Set();
+      for (const ann of annotations) {
+        if (ann.start < sEnd && ann.end > sStart) {
+          codeIds.add(ann.code_id);
+        }
+      }
+      if (codeIds.size < 1) continue;
+
+      // Place once beside the sentence's first visual line.
+      const rects = sent.getClientRects();
+      let firstRect = null;
+      for (const r of rects) {
+        if (r.width >= 1 && r.height >= 1) {
+          firstRect = r;
+          break;
+        }
+      }
+      if (!firstRect) continue;
+
+      const ids = Array.from(codeIds);
+      const wrap = document.createElement("div");
+      wrap.className = "ace-overlap-dots";
+      wrap.style.top = Math.round((firstRect.top + firstRect.bottom) / 2 - overlayTop) + "px";
+      const labels = ids.map(function (cid) {
+        const info = codeMeta.get(cid);
+        return (info && info.name) || cid;
+      });
+      wrap.setAttribute(
+        "title",
+        ids.length + (ids.length === 1 ? " code: " : " codes: ") + labels.join(", ")
+      );
+
+      const shown = ids.slice(0, MAX_DOTS);
+      for (const cid of shown) {
+        const info = codeMeta.get(cid);
+        const dot = document.createElement("span");
+        dot.className = "ace-overlap-dot";
+        dot.style.backgroundColor = (info && info.colour) || "#546e7a";
+        dot.dataset.codeId = cid;
+        dot.dataset.sentStart = String(sStart);
+        dot.dataset.sentEnd = String(sEnd);
+        dot.setAttribute("title", (info && info.name) || cid);
+        wrap.appendChild(dot);
+      }
+      if (ids.length > MAX_DOTS) {
+        const more = document.createElement("span");
+        more.className = "ace-overlap-more";
+        more.textContent = "+" + (ids.length - MAX_DOTS);
+        wrap.appendChild(more);
+      }
+      frag.appendChild(wrap);
+    }
+
+    gutter.appendChild(frag);
+  }
+
+  document.addEventListener("mouseover", function (evt) {
+    const dot = evt.target && evt.target.closest && evt.target.closest("#ace-overlap-gutter .ace-overlap-dot");
+    if (!dot) return;
+    const cid = dot.dataset.codeId;
+    const sStart = Number(dot.dataset.sentStart);
+    const sEnd = Number(dot.dataset.sentEnd);
+    if (!cid || !Number.isFinite(sStart) || !Number.isFinite(sEnd)) return;
+    const dataEl = document.getElementById("ace-ann-data");
+    if (!dataEl) return;
+    let matching;
+    try {
+      matching = JSON.parse(dataEl.dataset.annotations || "[]")
+        .filter(function (a) {
+          return a.code_id === cid && a.start < sEnd && a.end > sStart;
+        })
+        .map(function (a) {
+          return {
+            code_id: a.code_id,
+            start: Math.max(a.start, sStart),
+            end: Math.min(a.end, sEnd),
+          };
+        });
+    } catch (err) {
+      return;
+    }
+    _clearAppliedCodePreview();
+    document.querySelectorAll('.ace-applied-code-row[data-code-id="' + cid + '"]').forEach(function (row) {
+      row.classList.add("is-code-preview");
+    });
+    _renderAppliedCodePreviewRects(matching);
+  });
+
+  document.addEventListener("mouseout", function (evt) {
+    const dot = evt.target && evt.target.closest && evt.target.closest("#ace-overlap-gutter .ace-overlap-dot");
+    if (!dot) return;
+    if (evt.relatedTarget && dot.contains(evt.relatedTarget)) return;
+    _clearAppliedCodePreview();
+  });
+
   function _paintSvg() {
     const body = document.querySelector(".ace-text-body");
     if (!body) { _detachResizeObserver(); return; }
@@ -3285,6 +3438,7 @@
     if (!dataEl) return;
     const annotations = JSON.parse(dataEl.dataset.annotations || "[]");
     if (!annotations.length) {
+      _renderOverlapGutter(body, [], 0);
       _attachResizeObserver(body);
       return;
     }
@@ -3345,6 +3499,7 @@
     }
 
     svg.appendChild(highlightRects);
+    _renderOverlapGutter(body, annotations, overlayRect.top);
 
     _attachResizeObserver(body);
   }

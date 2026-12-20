@@ -111,6 +111,68 @@ def test_wrapped_highlight_uses_uniform_rounded_bands(tmp_path, engine):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
+def test_gutter_shows_dots_for_each_coded_sentence(tmp_path, engine):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    project = tmp_path / "overlap-gutter.ace"
+    conn = create_project(str(project), "Overlap gutter")
+    coder_id = list_coders(conn)[0]["id"]
+    text = (
+        "Single coded line.\n\n"
+        "Overlap sentence with enough words to wrap across multiple lines inside the reading column."
+    )
+    source_id = add_source(conn, "S1", text, "row")
+    code_a = add_code(conn, "Heat", "#2F80C1")
+    code_b = add_code(conn, "Policy", "#C77800")
+    add_annotation(conn, source_id, coder_id, code_a, 0, 18, "Single coded line.")
+    overlap_start = text.index("Overlap")
+    add_annotation(conn, source_id, coder_id, code_a, overlap_start, len(text), text[overlap_start:])
+    add_annotation(conn, source_id, coder_id, code_b, overlap_start, len(text), text[overlap_start:])
+    conn.close()
+
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+        app.state.project_path = str(project)
+        app.state.coder_id = coder_id
+        with sync_api.sync_playwright() as playwright:
+            try:
+                browser = getattr(playwright, engine).launch()
+            except sync_api.Error as exc:
+                if "Executable doesn't exist" in str(exc):
+                    pytest.skip(f"Playwright {engine} is not installed")
+                raise
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 900})
+                page.route("http://127.0.0.1:8080/**",
+                           lambda route: _serve_from_test_client(client, route))
+                page.goto("http://127.0.0.1:8080/code")
+                page.locator("#ace-overlap-gutter .ace-overlap-dots").first.wait_for()
+                clusters = page.locator("#ace-overlap-gutter .ace-overlap-dots").evaluate_all(
+                    """els => els.map(el => ({
+                        count: el.querySelectorAll('.ace-overlap-dot').length,
+                        title: el.getAttribute('title') || '',
+                    }))"""
+                )
+                assert len(clusters) == 2
+                assert clusters[0]["count"] == 1
+                assert "1 code: Heat" == clusters[0]["title"]
+                assert clusters[1]["count"] == 2
+                assert "Heat" in clusters[1]["title"]
+                assert "Policy" in clusters[1]["title"]
+
+                first_dot = page.locator("#ace-overlap-gutter .ace-overlap-dot").first
+                first_dot.hover()
+                page.locator("#ace-hl-overlay rect.ace-code-preview").first.wait_for()
+                assert page.locator(".ace-applied-code-row.is-code-preview").count() == 1
+                page.mouse.move(0, 0)
+                page.wait_for_function(
+                    "document.querySelectorAll('#ace-hl-overlay rect.ace-code-preview').length === 0"
+                )
+            finally:
+                browser.close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
 def test_dense_navigation_inserts_highlights_in_one_batch(tmp_path, engine):
     sync_api = pytest.importorskip("playwright.sync_api")
     project = tmp_path / "dense-highlights.ace"
