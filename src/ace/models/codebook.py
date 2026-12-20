@@ -192,7 +192,9 @@ def list_codes(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def list_codes_with_tree(conn: sqlite3.Connection) -> list[dict]:
+def list_codes_with_tree(
+    conn: sqlite3.Connection, *, assign_chords: bool = True
+) -> list[dict]:
     """Return rows in DFS-tree order.
 
     Each folder row carries `children`, `child_count`, and `child_ids` for the
@@ -273,16 +275,17 @@ def list_codes_with_tree(conn: sqlite3.Connection) -> list[dict]:
         if root_node is not None:
             roots.append(root_node)
 
-    rank = 0
-    taken: set[str] = set()
-    for node in out:
-        if node["kind"] != "code":
-            continue
-        if rank >= SINGLE_KEY_LIMIT:
-            chord = assign_chord(node["name"], taken)
-            node["chord"] = chord
-            taken.add(chord)
-        rank += 1
+    if assign_chords:
+        rank = 0
+        taken: set[str] = set()
+        for node in out:
+            if node["kind"] != "code":
+                continue
+            if rank >= SINGLE_KEY_LIMIT:
+                chord = assign_chord(node["name"], taken)
+                node["chord"] = chord
+                taken.add(chord)
+            rank += 1
 
     # Keep the top-level list flat for existing callers/tests, but attach the
     # root list to the first item so templates can recurse without rebuilding.
@@ -1149,7 +1152,7 @@ def import_codebook_from_csv(conn: sqlite3.Connection, path: str | Path) -> int:
 
 def export_codebook_to_csv(conn: sqlite3.Connection, path: str | Path) -> int:
     path = Path(path)
-    tree_items = list_codes_with_tree(conn)
+    tree_items = list_codes_with_tree(conn, assign_chords=False)
     nodes_by_id = {item["id"]: item for item in tree_items}
 
     def _ancestors(node: dict) -> list[str]:

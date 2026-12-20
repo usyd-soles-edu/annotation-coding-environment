@@ -1115,3 +1115,21 @@ def test_nested_import_reuses_existing_folder_without_reparenting_and_survives_u
         assert rows["NestedTheme"]["parent_id"] == rows["FreshInner"]["id"]
     finally:
         conn.close()
+
+
+def test_export_codebook_csv_supports_more_than_707_active_codes(tmp_path):
+    """CSV export must not fail when keyboard chord slots (676) are exhausted."""
+    from ace.models.codebook import export_codebook_to_csv
+
+    conn = create_project(tmp_path / "large.ace", "Large")
+    try:
+        conn.executemany(
+            "INSERT INTO codebook_code (id, name, colour, sort_order, kind, created_at) "
+            "VALUES (?, ?, '#336699', ?, 'code', '2026-01-01T00:00:00+00:00')",
+            [(f"c{i}", f"Code {i}", i) for i in range(710)],
+        )
+        conn.commit()
+        csv_path = tmp_path / "large.csv"
+        assert export_codebook_to_csv(conn, csv_path) == 710
+    finally:
+        conn.close()
