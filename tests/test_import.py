@@ -784,6 +784,40 @@ def test_import_commit_xlsx_comma_nbsp_header_end_to_end(client_with_project):
         conn.close()
 
 
+def test_import_commit_xlsx_time_only_metadata_end_to_end(client_with_project):
+    """An Excel time-only metadata cell previews and commits consistently."""
+    from datetime import time
+
+    client, tmp_path = client_with_project
+    xlsx_path = tmp_path / "times.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["id", "text", "interview_time"])
+    ws.append(["P1", "Example interview response.", time(13, 30)])
+    wb.save(xlsx_path)
+    wb.close()
+
+    preview = client.post("/api/import/file", data={"path": str(xlsx_path)})
+    assert preview.status_code == 200
+    assert "interview_time" in preview.text
+
+    resp = _commit_import(
+        client,
+        data={"id_column": "id", "text_columns": json.dumps(["text"])},
+    )
+    assert resp.status_code == 200
+    assert "1 source" in resp.text
+
+    conn = open_project(tmp_path / "test.ace")
+    try:
+        sources = list_sources(conn)
+        assert [source["display_id"] for source in sources] == ["P1"]
+        meta = json.loads(sources[0]["metadata_json"])
+        assert meta["interview_time"] == "13:30:00"
+    finally:
+        conn.close()
+
+
 def test_two_tabs_cannot_commit_a_replaced_file_preview(client_with_project):
     """An older mapping must never import the file staged by another tab."""
     client, tmp_path = client_with_project

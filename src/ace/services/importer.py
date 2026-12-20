@@ -9,7 +9,7 @@ import stat
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, time, timedelta
 from pathlib import Path
 from types import MappingProxyType
 
@@ -928,6 +928,44 @@ def _csv_encoding(
     )
 
 
+def _format_excel_timedelta(value: timedelta) -> str:
+    """Format an elapsed Excel duration like ``[h]:mm:ss``."""
+    total_seconds = value.days * 86400 + value.seconds
+    sign = "-" if total_seconds < 0 else ""
+    if total_seconds < 0:
+        if value.microseconds:
+            total_seconds = -total_seconds - 1
+            microseconds = 1_000_000 - value.microseconds
+        else:
+            total_seconds = -total_seconds
+            microseconds = 0
+    else:
+        microseconds = value.microseconds
+    hours, rem = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if microseconds:
+        frac = f"{microseconds:06d}".rstrip("0")
+        return f"{sign}{hours:02d}:{minutes:02d}:{seconds:02d}.{frac}"
+    return f"{sign}{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def _normalise_excel_cell_value(
+    value: object, *, column: str, row_number: int
+) -> object:
+    """Convert supported openpyxl cell values into JSON-safe values."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (date, time)):
+        # datetime is a subclass of date, so this covers date, time, and datetime.
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return _format_excel_timedelta(value)
+    raise ValueError(
+        f"Unsupported Excel value in column {column!r} (row {row_number}): "
+        f"{type(value).__name__}."
+    )
+
+
 @contextmanager
 def stream_tabular(
     path: Path, *, should_cancel: Callable[[], bool] | None = None
@@ -950,13 +988,12 @@ def stream_tabular(
             _validate_column_headings(columns)
 
             def excel_rows():
-                for row_cells in row_iter:
+                for row_number, row_cells in enumerate(row_iter, start=2):
                     row = dict.fromkeys(columns)
                     for col_name, cell in zip(columns, row_cells):
-                        value = cell.value
-                        if isinstance(value, datetime):
-                            value = value.isoformat()
-                        row[col_name] = value
+                        row[col_name] = _normalise_excel_cell_value(
+                            cell.value, column=col_name, row_number=row_number
+                        )
                     yield row
 
             yield columns, excel_rows()
