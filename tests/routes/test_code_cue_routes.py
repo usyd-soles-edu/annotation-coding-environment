@@ -167,10 +167,10 @@ def test_code_cues_endpoint_degrades_to_empty_cues_when_service_fails(
 
     import ace.services.code_cues as code_cues
 
-    def no_fts(_conn, _sentence_text, *, limit=3):
-        return []
+    def no_fts(_conn):
+        return False
 
-    monkeypatch.setattr(code_cues, "suggest_code_cues", no_fts)
+    monkeypatch.setattr(code_cues, "_create_temp_index", no_fts)
 
     resp = client.post(
         "/api/code-cues",

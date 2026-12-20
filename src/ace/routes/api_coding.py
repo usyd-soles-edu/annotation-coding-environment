@@ -292,10 +292,9 @@ async def navigation_route(
 @router.post("/code-cues")
 async def code_cues_route(request: Request):
     """Return ranked codebook cues for the focused sentence."""
-    from ace.services.code_cues import suggest_code_cues
-
     _require_coder(request)
-    if not getattr(request.app.state, "project_path", None):
+    project_path = getattr(request.app.state, "project_path", None)
+    if not project_path:
         raise HTTPException(status_code=400, detail="No project is open.")
 
     try:
@@ -316,7 +315,9 @@ async def code_cues_route(request: Request):
     text = str(payload.get("text", ""))
 
     with _project_db(request) as conn:
-        cues = suggest_code_cues(conn, text, limit=3)
+        cues = request.app.state.coding_context_cache.get_code_cues(
+            project_path, conn, text, limit=3,
+        )
 
     return JSONResponse({
         "request_id": request_id,

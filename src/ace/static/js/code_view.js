@@ -626,8 +626,13 @@
   // Reorder track rows in-place to match displayOrder. appendChild on an
   // already-attached node moves it; listeners and per-row state survive.
   function renderTracks() {
+    const rowsByIdx = new Map();
+    tracksEl.querySelectorAll(".cv-track-row[data-src-idx]").forEach((row) => {
+      const key = row.dataset.srcIdx;
+      if (!rowsByIdx.has(key)) rowsByIdx.set(key, row);
+    });
     displayOrder.forEach((idx) => {
-      const row = tracksEl.querySelector(`.cv-track-row[data-src-idx="${idx}"]`);
+      const row = rowsByIdx.get(String(idx));
       if (row) tracksEl.appendChild(row);
     });
   }

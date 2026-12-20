@@ -269,3 +269,103 @@ def test_suggest_code_cues_1000_code_smoke(tmp_path):
         assert cues[0]["code_id"] == target
     finally:
         conn.close()
+
+
+def test_code_cue_cache_reuses_index_and_refreshes_on_codebook_changes(
+    tmp_path,
+    monkeypatch,
+):
+    import ace.services.code_cues as code_cues
+    from ace.db.connection import open_project
+    from ace.models.annotation import add_annotation
+    from ace.models.codebook import restore_code, update_code
+    from ace.models.project import list_coders
+    from ace.models.source import add_source
+    from ace.services.coding_context_cache import CodingContextCache
+
+    project_a = tmp_path / "a.ace"
+    conn = create_project(str(project_a), "Project A")
+    coder_id = list_coders(conn)[0]["id"]
+    source_id = add_source(conn, "S1", "Feedback comments shaped revision.", "row")
+    code_a = add_code(
+        conn,
+        "Feedback uptake",
+        "#3366cc",
+        definition="Uses feedback comments to revise work.",
+    )
+    conn.close()
+
+    project_b = tmp_path / "b.ace"
+    conn_b = create_project(str(project_b), "Project B")
+    code_b = add_code(
+        conn_b,
+        "Peer dialogue",
+        "#cc6633",
+        definition="Discusses peer dialogue strategies.",
+    )
+    conn_b.close()
+
+    fetch_calls = 0
+    populate_calls = 0
+    real_fetch = code_cues._fetch_active_codes
+    real_populate = code_cues._populate_temp_index
+
+    def counted_fetch(c):
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return real_fetch(c)
+
+    def counted_populate(idx_conn, rows):
+        nonlocal populate_calls
+        populate_calls += 1
+        return real_populate(idx_conn, rows)
+
+    monkeypatch.setattr(code_cues, "_fetch_active_codes", counted_fetch)
+    monkeypatch.setattr(code_cues, "_populate_temp_index", counted_populate)
+
+    cache = CodingContextCache()
+    try:
+        conn = open_project(str(project_a))
+        try:
+            _require_fts5(conn)
+            first = cache.get_code_cues(str(project_a), conn, "feedback comments")
+            second = cache.get_code_cues(str(project_a), conn, "revise feedback")
+            assert first and first[0]["code_id"] == code_a
+            assert second and second[0]["code_id"] == code_a
+            assert (fetch_calls, populate_calls) == (1, 1)
+
+            # Unrelated annotation write bumps data_version without rebuilding FTS.
+            add_annotation(conn, source_id, coder_id, code_a, 0, 8, "Feedback")
+            third = cache.get_code_cues(str(project_a), conn, "feedback comments")
+            assert third and third[0]["code_id"] == code_a
+            assert (fetch_calls, populate_calls) == (2, 1)
+
+            # Updating a code name/definition rebuilds the index.
+            update_code(conn, code_a, name="Revision strategy", definition="Plans revisions.")
+            assert cache.get_code_cues(str(project_a), conn, "feedback comments") == []
+            updated = cache.get_code_cues(str(project_a), conn, "revision strategy")
+            assert updated and updated[0]["code_id"] == code_a
+            assert (fetch_calls, populate_calls) == (3, 2)
+
+            # Deleting and restoring a code both refresh results.
+            affected_anns, affected_children = delete_code(conn, code_a)
+            assert cache.get_code_cues(str(project_a), conn, "revision strategy") == []
+            restore_code(conn, code_a, affected_anns, affected_children)
+            restored = cache.get_code_cues(str(project_a), conn, "revision strategy")
+            assert restored and restored[0]["code_id"] == code_a
+            assert populate_calls == 4
+        finally:
+            conn.close()
+
+        # Switching projects isolates cached cue results.
+        conn_b = open_project(str(project_b))
+        try:
+            assert cache.get_code_cues(str(project_b), conn_b, "revision strategy") == []
+            other = cache.get_code_cues(str(project_b), conn_b, "peer dialogue")
+            assert other and other[0]["code_id"] == code_b
+        finally:
+            conn_b.close()
+    finally:
+        cache.close()
+        assert cache._cue_conn is None
+        assert cache._cue_state is None

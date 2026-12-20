@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sqlite3
 
@@ -66,29 +68,52 @@ def _create_temp_index(conn: sqlite3.Connection) -> bool:
     return False
 
 
-def _index_codes(conn: sqlite3.Connection) -> None:
-    rows = conn.execute(
+def _fetch_active_codes(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
         """
         SELECT id, name, COALESCE(definition, '') AS definition
         FROM codebook_code
         WHERE deleted_at IS NULL AND kind = 'code'
+        ORDER BY id
         """
     ).fetchall()
-    conn.executemany(
-        """
-        INSERT INTO temp.code_cue_fts (code_id, name, definition, cue_text)
-        VALUES (?, ?, ?, ?)
-        """,
-        [
-            (
-                row["id"],
-                row["name"] or "",
-                row["definition"] or "",
-                f"{row['name'] or ''} {row['name'] or ''} {row['definition'] or ''}",
-            )
-            for row in rows
-        ],
-    )
+
+
+def _hash_active_codes(rows: list[sqlite3.Row]) -> bytes:
+    payload = [
+        (row["id"], row["name"] or "", row["definition"] or "")
+        for row in rows
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).digest()
+
+
+def _populate_temp_index(
+    index_conn: sqlite3.Connection,
+    rows: list[sqlite3.Row],
+) -> None:
+    with index_conn:
+        index_conn.execute("DELETE FROM temp.code_cue_fts")
+        index_conn.executemany(
+            """
+            INSERT INTO temp.code_cue_fts (code_id, name, definition, cue_text)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (
+                    row["id"],
+                    row["name"] or "",
+                    row["definition"] or "",
+                    f"{row['name'] or ''} {row['name'] or ''} {row['definition'] or ''}",
+                )
+                for row in rows
+            ],
+        )
+
+
+def _index_codes(conn: sqlite3.Connection) -> None:
+    _populate_temp_index(conn, _fetch_active_codes(conn))
 
 
 def _matched_terms(query_tokens: list[str], text: str) -> list[str]:
@@ -96,30 +121,18 @@ def _matched_terms(query_tokens: list[str], text: str) -> list[str]:
     return [token for token in query_tokens if token in text_tokens]
 
 
-def suggest_code_cues(
-    conn: sqlite3.Connection,
-    sentence_text: str,
+def _query_temp_index(
+    index_conn: sqlite3.Connection,
+    query_tokens: list[str],
     *,
     limit: int = 3,
 ) -> list[dict]:
-    """Return ranked codebook cue candidates for a focused sentence."""
-    query_tokens = _tokens(sentence_text)
-    if not query_tokens or limit <= 0:
-        return []
-
-    if not _create_temp_index(conn):
-        return []
-    try:
-        _index_codes(conn)
-    except sqlite3.OperationalError:
-        return []
-
     query = _query_from_tokens(query_tokens)
     if not query:
         return []
 
     try:
-        rows = conn.execute(
+        rows = index_conn.execute(
             """
         SELECT code_id,
                name,
@@ -150,3 +163,24 @@ def suggest_code_cues(
             "matched_terms": evidence[:5],
         })
     return cues
+
+
+def suggest_code_cues(
+    conn: sqlite3.Connection,
+    sentence_text: str,
+    *,
+    limit: int = 3,
+) -> list[dict]:
+    """Return ranked codebook cue candidates for a focused sentence."""
+    query_tokens = _tokens(sentence_text)
+    if not query_tokens or limit <= 0:
+        return []
+
+    if not _create_temp_index(conn):
+        return []
+    try:
+        _index_codes(conn)
+    except sqlite3.OperationalError:
+        return []
+
+    return _query_temp_index(conn, query_tokens, limit=limit)
