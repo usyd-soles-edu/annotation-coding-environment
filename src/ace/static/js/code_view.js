@@ -147,9 +147,8 @@
         && pendingMetadataSave.accepted === true
         && pendingMetadataSave.codeId === data.code.id
         && pendingMetadataSave.savedKeys.has(key)
-        && currentValue === pendingMetadataSave.drafts[key]
       ) {
-        return false;
+        return currentValue !== pendingMetadataSave.submitted[key];
       }
       return currentValue !== savedValue;
     }
@@ -168,6 +167,7 @@
     if (!editorHasDirtyValues()) return true;
     if (!confirmDiscardMetadataEdits()) return false;
     pendingMetadataSave = null;
+    queuedMetadataSave = null;
     populateCodeEditor();
     return true;
   }
@@ -217,23 +217,26 @@
     captureMetadataDraft(cleanKeys);
   }
 
-  function captureMetadataDraft(savedKeys) {
+  function captureMetadataDraft(savedKeys, opts) {
     if (!codeNameInput || !codeFolderSelect || !codeDefinitionTextarea || !data?.code) {
-      pendingMetadataSave = null;
+      if (!opts?.keepPending) pendingMetadataSave = null;
       return null;
     }
-    pendingMetadataSave = {
+    const snapshot = {
+      name: codeNameInput.value,
+      parentId: codeFolderSelect.value,
+      definition: codeDefinitionTextarea.value,
+    };
+    const envelope = {
       codeId: data.code.id,
       savedKeys: new Set(savedKeys || []),
       accepted: false,
       restoreFocusId: document.activeElement?.id || null,
-      drafts: {
-        name: codeNameInput.value,
-        parentId: codeFolderSelect.value,
-        definition: codeDefinitionTextarea.value,
-      },
+      submitted: { ...snapshot },
+      drafts: { ...snapshot },
     };
-    return pendingMetadataSave;
+    if (!opts?.keepPending) pendingMetadataSave = envelope;
+    return envelope;
   }
 
   function clearMetadataError() {
@@ -246,6 +249,7 @@
 
   function showMetadataError(message, envelope, shouldAnnounce) {
     if (!codeNameInput || !codeNameError) return;
+    if (envelope?.codeId && data?.code?.id && envelope.codeId !== data.code.id) return;
     const affectsName = envelope?.savedKeys?.has("name");
     if (!affectsName) {
       if (shouldAnnounce) announce(message);
@@ -263,31 +267,83 @@
     if (shouldAnnounce) announce(message);
   }
 
-  function populateCodeEditor() {
+  function populateCodeEditor(prevCode) {
+    const sameCodeReload = Boolean(prevCode && data?.code && prevCode.id === data.code.id);
+    const liveValues = sameCodeReload && codeNameInput && codeFolderSelect && codeDefinitionTextarea
+      ? {
+          name: codeNameInput.value,
+          parentId: codeFolderSelect.value,
+          definition: codeDefinitionTextarea.value,
+        }
+      : null;
+
     renderFolderOptions();
     if (!codeNameInput || !codeFolderSelect || !codeDefinitionTextarea || !data?.code) {
       pendingMetadataSave = null;
       return null;
     }
 
-    codeNameInput.value = data.code.name || "";
-    codeFolderSelect.value = data.code.parent_id || "";
-    codeDefinitionTextarea.value = data.code.definition || "";
-
+    const nextBaseline = {
+      name: data.code.name || "",
+      parentId: data.code.parent_id || "",
+      definition: data.code.definition || "",
+    };
     const pending = pendingMetadataSave;
     let restoreFocusId = null;
-    if (pending && pending.codeId === data.code.id) {
-      const pendingAccepted = pending.accepted === true;
-      if (!pendingAccepted || !pending.savedKeys.has("name")) {
-        codeNameInput.value = pending.drafts.name;
+
+    if (sameCodeReload && liveValues) {
+      const prevBaseline = {
+        name: prevCode.name || "",
+        parentId: prevCode.parent_id || "",
+        definition: prevCode.definition || "",
+      };
+      const pendingMatchesCode = Boolean(pending && pending.codeId === data.code.id);
+      const resolveValue = (key) => {
+        const acceptedForKey = Boolean(
+          pendingMatchesCode
+          && pending.accepted === true
+          && pending.savedKeys.has(key)
+        );
+        if (acceptedForKey) {
+          // Sync to server baseline only if the user hasn't typed after submit.
+          return liveValues[key] === pending.submitted[key]
+            ? nextBaseline[key]
+            : liveValues[key];
+        }
+        return liveValues[key] !== prevBaseline[key]
+          ? liveValues[key]
+          : nextBaseline[key];
+      };
+      const targetName = resolveValue("name");
+      let targetParent = resolveValue("parentId");
+      if (
+        targetParent !== nextBaseline.parentId
+        && !Array.from(codeFolderSelect.options).some((opt) => opt.value === targetParent)
+      ) {
+        targetParent = nextBaseline.parentId;
       }
-      if (!pendingAccepted || !pending.savedKeys.has("parentId")) {
-        codeFolderSelect.value = pending.drafts.parentId;
+      const targetDef = resolveValue("definition");
+      if (codeNameInput.value !== targetName) codeNameInput.value = targetName;
+      if (codeFolderSelect.value !== targetParent) codeFolderSelect.value = targetParent;
+      if (codeDefinitionTextarea.value !== targetDef) codeDefinitionTextarea.value = targetDef;
+      if (pendingMatchesCode) restoreFocusId = pending.restoreFocusId;
+    } else {
+      codeNameInput.value = nextBaseline.name;
+      codeFolderSelect.value = nextBaseline.parentId;
+      codeDefinitionTextarea.value = nextBaseline.definition;
+      if (pending && pending.codeId === data.code.id) {
+        const pendingAccepted = pending.accepted === true;
+        if (!pendingAccepted || !pending.savedKeys.has("name")) {
+          codeNameInput.value = pending.drafts.name;
+        }
+        if (!pendingAccepted || !pending.savedKeys.has("parentId")) {
+          codeFolderSelect.value = pending.drafts.parentId;
+        }
+        if (!pendingAccepted || !pending.savedKeys.has("definition")) {
+          codeDefinitionTextarea.value = pending.drafts.definition;
+        }
+        restoreFocusId = pending.restoreFocusId;
       }
-      if (!pendingAccepted || !pending.savedKeys.has("definition")) {
-        codeDefinitionTextarea.value = pending.drafts.definition;
-      }
-      restoreFocusId = pending.restoreFocusId;
     }
     pendingMetadataSave = null;
     return restoreFocusId;
@@ -396,7 +452,9 @@
 
   function queueMetadataSave(path, values, savedKeys) {
     if (!data?.code?.id) return;
-    const envelope = captureMetadataDraft(savedKeys);
+    const envelope = captureMetadataDraft(savedKeys, {
+      keepPending: Boolean(inFlightMetadataSave),
+    });
     if (!envelope) return;
     envelope.requestId = `metadata-${++metadataRequestSequence}`;
     envelope.path = path;
@@ -416,8 +474,12 @@
     else if (!queuedMetadataSave) pendingMetadataSave = completed;
     const next = queuedMetadataSave;
     queuedMetadataSave = null;
-    if (next) startMetadataSave(next);
-    else if (succeeded) pendingMetadataSave = null;
+    if (next) {
+      pendingMetadataSave = next;
+      startMetadataSave(next);
+    } else if (succeeded) {
+      pendingMetadataSave = null;
+    }
   }
 
   function submitCodeUpdate(values, savedKeys) {
@@ -535,6 +597,7 @@
   function bySrcIdx(idx) { return sourcesByIdx.get(idx); }
 
   function renderForData(newData) {
+    const prevCode = data?.code || null;
     data = newData;
     sources = data.sources;
     sourcesByIdx = indexSources(sources);
@@ -582,7 +645,7 @@
       tracksEl.setAttribute("aria-label", `Sources with '${data.code.name}' excerpts`);
     }
 
-    const restoreFocusId = populateCodeEditor();
+    const restoreFocusId = populateCodeEditor(prevCode);
     window.AceHeadlessTreePreview?.getController?.()?.syncCurrentCode();
     setCodeViewMode(codeViewMode, {
       focusName: false,
