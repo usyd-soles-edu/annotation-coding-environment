@@ -319,6 +319,21 @@ def test_merging_does_not_cross_paragraph_break(tmp_db):
     assert len(rows) == 2
 
 
+def test_merging_does_not_merge_separate_words_in_same_sentence(tmp_db):
+    conn = create_project(tmp_db, "Test")
+    source_id = add_source(conn, "S1", "Another sentence.", "row")
+    coder_id = list_coders(conn)[0]["id"]
+    code_id = add_code(conn, "Theme A", "#FF0000")
+    add_annotation(conn, source_id, coder_id, code_id, 0, 7, "Another")
+
+    _new_id, replaced = add_annotation_merging(
+        conn, source_id, coder_id, code_id, 8, 16, "sentence",
+    )
+    assert replaced == []
+    rows = get_annotations_for_source(conn, source_id, coder_id)
+    assert len(rows) == 2
+
+
 def test_merging_multiple_disjoint_annotations(tmp_db):
     conn = create_project(tmp_db, "Test")
     source_id, coder_id, code_id = _setup(conn)

@@ -102,7 +102,8 @@ def test_unicode_selection_and_highlight_round_trip(tmp_path, engine):
                 assert (result["after"]["start"], result["after"]["end"]) == (2, 5)
                 assert (result["across"]["start"], result["across"]["end"]) == (2, 13)
                 assert (result["mixed"]["start"], result["mixed"]["end"]) == (2, 5)
-                assert abs(result["paintedWidth"] - result["expectedWidth"]) < 2
+                # Highlight rects include HL_PAD_X = 2px padding on both sides.
+                assert abs(result["paintedWidth"] - (result["expectedWidth"] + 4)) < 2
 
                 for code_id, selection in (
                     (after_code, result["after"]),

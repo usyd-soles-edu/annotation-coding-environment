@@ -1,9 +1,12 @@
 """CRUD operations for annotation table."""
 
+import re
 import sqlite3
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
+
+_SENTENCE_END_RE = re.compile(r'[.!?…]["\')\]”’»]*$')
 
 
 class AnnotationWriteBusyError(RuntimeError):
@@ -209,14 +212,22 @@ def add_annotation_merging(
                 raise ValueError(f"source {source_id} not found")
             source_text = source_row["content_text"]
             for r in non_overlapping:
-                gap = (
-                    source_text[r["end_offset"]:start_offset]
-                    if r["end_offset"] < start_offset
-                    else source_text[end_offset:r["start_offset"]]
-                )
+                if r["end_offset"] < start_offset:
+                    left_end = r["end_offset"]
+                    gap = source_text[left_end:start_offset]
+                    left_text = source_text[r["start_offset"]:left_end]
+                else:
+                    left_end = end_offset
+                    gap = source_text[left_end:r["start_offset"]]
+                    left_text = source_text[start_offset:left_end]
                 # Merge same-code sentences separated only by inline horizontal
-                # whitespace (spaces/tabs); keep paragraph breaks (\n, \r) separate.
-                if gap and all(ch in " \t" for ch in gap):
+                # whitespace (spaces/tabs) after sentence-ending punctuation;
+                # keep separate words in a sentence and paragraph breaks separate.
+                if (
+                    gap
+                    and all(ch in " \t" for ch in gap)
+                    and _SENTENCE_END_RE.search(left_text)
+                ):
                     overlapping.append(r)
 
         now = datetime.now(timezone.utc).isoformat()
