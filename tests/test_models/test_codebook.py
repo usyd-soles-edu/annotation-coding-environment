@@ -945,3 +945,42 @@ def test_codebook_csv_rejects_duplicate_headings_without_mutating_project(tmp_pa
         assert list_codes(conn) == []
     finally:
         conn.close()
+
+
+def test_codebook_csv_round_trips_153k_definition_and_translates_csv_error(
+    tmp_path, monkeypatch
+):
+    """Issue #365: exported 153k-char definitions reimport cleanly."""
+    import csv as _csv
+
+    from ace.models import codebook as codebook_mod
+    from ace.models.codebook import export_codebook_to_csv
+
+    long_def = "d" * 153_000
+    src_conn = create_project(tmp_path / "src.ace", "Source")
+    add_code(src_conn, "LongDef", "#336699", definition=long_def)
+    csv_path = tmp_path / "codebook-long.csv"
+    assert export_codebook_to_csv(src_conn, csv_path) == 1
+    src_conn.close()
+
+    dst_conn = create_project(tmp_path / "dst.ace", "Dest")
+    try:
+        assert import_codebook_from_csv(dst_conn, csv_path) == 1
+        row = dst_conn.execute(
+            "SELECT definition FROM codebook_code WHERE name = 'LongDef'"
+        ).fetchone()
+        assert row["definition"] == long_def
+    finally:
+        dst_conn.close()
+
+    class RaisingReader:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        @property
+        def fieldnames(self):
+            raise _csv.Error("field larger than field limit (131072)")
+
+    monkeypatch.setattr(codebook_mod.csv, "DictReader", RaisingReader)
+    with pytest.raises(ValueError, match="maximum supported field size"):
+        codebook_mod.inspect_codebook_csv(csv_path)

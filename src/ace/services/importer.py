@@ -15,6 +15,10 @@ from types import MappingProxyType
 
 from ace.models.assignment import _ensure_assignments_no_commit
 from ace.models.source import _add_source_no_commit, _next_source_sort_order
+from ace.services.csv_limits import (
+    ensure_csv_field_size_limit,
+    translate_csv_error,
+)
 
 _CSV_ENCODINGS = ("utf-8", "cp1252", "latin-1")
 _TEXT_EXTENSIONS = ("*.txt", "*.md")
@@ -1001,19 +1005,26 @@ def stream_tabular(
             wb.close()
         return
 
+    ensure_csv_field_size_limit()
     with open(path, newline="", encoding=_csv_encoding(path, should_cancel)) as f:
         reader = csv.DictReader(f)
-        columns = list(reader.fieldnames or [])
+        try:
+            columns = list(reader.fieldnames or [])
+        except csv.Error as exc:
+            raise translate_csv_error(exc) from exc
         _validate_column_headings(columns)
 
         def csv_rows():
-            for row in reader:
-                if None in row:
-                    raise ValueError(
-                        f"CSV row ending at line {reader.line_num} has more fields than column headings. "
-                        "Check the headings and quote any commas inside values."
-                    )
-                yield row
+            try:
+                for row in reader:
+                    if None in row:
+                        raise ValueError(
+                            f"CSV row ending at line {reader.line_num} has more fields than column headings. "
+                            "Check the headings and quote any commas inside values."
+                        )
+                    yield row
+            except csv.Error as exc:
+                raise translate_csv_error(exc) from exc
 
         yield columns, csv_rows()
 
