@@ -363,8 +363,13 @@ def move_code_to_parent(
     Recomputes `sort_order` to place the row at the end of the
     destination scope. Atomic.
     """
-    _move_code_to_parent_no_commit(conn, code_id, new_parent_id)
-    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _move_code_to_parent_no_commit(conn, code_id, new_parent_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def convert_code_to_folder(conn: sqlite3.Connection, code_id: str) -> dict:
