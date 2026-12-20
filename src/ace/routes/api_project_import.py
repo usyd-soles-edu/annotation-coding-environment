@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import logging
 import os
 import platform
 import re
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 
 
 router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
 
 _INVALID_PROJECT_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _PROJECT_NAME_ERROR = (
@@ -648,6 +650,7 @@ async def import_commit(
     except ValueError as exc:
         return _oob_status(str(exc))
     except Exception:
+        logger.exception("Tabular import failed")
         return _oob_status(_friendly_import_error())
 
     # Clean up upload temp files. Native picker paths belong to the user.

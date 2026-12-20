@@ -282,6 +282,51 @@ def test_import_xlsx(tmp_path):
     conn.close()
 
 
+def test_import_xlsx_normalises_time_date_datetime_and_duration_metadata(tmp_path):
+    """Supported Excel temporal metadata types serialise cleanly as JSON."""
+    from datetime import date, datetime, time, timedelta
+
+    from ace.services.importer import _normalise_excel_cell_value, stream_tabular
+
+    xlsx_path = tmp_path / "temporal.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["id", "text", "t_only", "dt", "elapsed"])
+    ws.append(["P1", "Example interview response.", time(13, 30), datetime(2026, 5, 4, 9, 15), timedelta(hours=26, minutes=30)])
+    ws.append(["P2", "Second response.", time(8, 5, 45), datetime(2026, 5, 5, 10, 0), timedelta(seconds=90, microseconds=500000)])
+    wb.save(xlsx_path)
+    wb.close()
+
+    # Check direct date-only and negative timedelta normalisation as well.
+    assert _normalise_excel_cell_value(date(2026, 5, 4), column="d", row_number=2) == "2026-05-04"
+    assert _normalise_excel_cell_value(-timedelta(minutes=1, seconds=30, microseconds=250000), column="d", row_number=2) == "-00:01:30.25"
+    with pytest.raises(ValueError, match=r"column 'weird' \(row 3\): object"):
+        _normalise_excel_cell_value(object(), column="weird", row_number=3)
+
+    with stream_tabular(xlsx_path) as (_cols, rows):
+        parsed = list(rows)
+    assert parsed[0]["t_only"] == "13:30:00"
+    assert parsed[0]["dt"] == "2026-05-04T09:15:00"
+    assert parsed[0]["elapsed"] == "26:30:00"
+    assert parsed[1]["elapsed"] == "00:01:30.5"
+
+    db_path = tmp_path / "temporal.ace"
+    conn = create_project(db_path, "test")
+    try:
+        count, _skipped, _ids = import_csv(
+            conn, xlsx_path, id_column="id", text_columns=["text"],
+        )
+        assert count == 2
+        meta = json.loads(list_sources(conn)[0]["metadata_json"])
+        assert meta == {
+            "t_only": "13:30:00",
+            "dt": "2026-05-04T09:15:00",
+            "elapsed": "26:30:00",
+        }
+    finally:
+        conn.close()
+
+
 def test_read_tabular_reads_past_stale_dimension_metadata(tmp_path, tmp_db):
     """Stale <dimension> metadata must not hide columns; ragged rows keep keys."""
     xlsx_path = tmp_path / "stale-dim.xlsx"
