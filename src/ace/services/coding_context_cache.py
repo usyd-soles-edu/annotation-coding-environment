@@ -33,6 +33,8 @@ class CodingContextCache:
         ] = OrderedDict()
         self._sentence_chars = 0
         self._sentence_unit_count = 0
+        self._cue_conn: sqlite3.Connection | None = None
+        self._cue_state: tuple[int, bytes] | None = None
 
     def get(
         self,
@@ -120,6 +122,67 @@ class CodingContextCache:
                 self._sentence_unit_count += len(units)
         return units
 
+    def get_code_cues(
+        self,
+        project_path: str,
+        conn: sqlite3.Connection,
+        sentence_text: str,
+        *,
+        limit: int = 3,
+    ) -> list[dict]:
+        """Rank codebook cues using a per-project in-memory FTS5 index.
+
+        Reuses the index while SQLite's ``data_version`` is unchanged. After an
+        unrelated write (such as coding a sentence), compares a hash of active
+        code names and definitions before rebuilding the FTS table.
+        """
+        from ace.services.code_cues import (
+            _create_temp_index,
+            _fetch_active_codes,
+            _hash_active_codes,
+            _populate_temp_index,
+            _query_temp_index,
+            _tokens,
+        )
+
+        query_tokens = _tokens(sentence_text)
+        if not query_tokens or limit <= 0:
+            return []
+
+        with self._lock:
+            self._observe_project_locked(project_path)
+            assert self._observer is not None
+            version = self._observer.execute("PRAGMA data_version").fetchone()[0]
+
+            if self._cue_conn is None:
+                cue_conn = sqlite3.connect(":memory:", check_same_thread=False)
+                cue_conn.row_factory = sqlite3.Row
+                if not _create_temp_index(cue_conn):
+                    cue_conn.close()
+                    return []
+                self._cue_conn = cue_conn
+                self._cue_state = None
+
+            if self._cue_state is None or self._cue_state[0] != version:
+                try:
+                    rows = _fetch_active_codes(conn)
+                    digest = _hash_active_codes(rows)
+                    if self._cue_state is None or self._cue_state[1] != digest:
+                        _populate_temp_index(self._cue_conn, rows)
+                except sqlite3.OperationalError:
+                    self._close_cue_index_locked()
+                    return []
+                after = self._observer.execute("PRAGMA data_version").fetchone()[0]
+                self._cue_state = (after, digest) if after == version else None
+
+            return _query_temp_index(self._cue_conn, query_tokens, limit=limit)
+
+    def _close_cue_index_locked(self) -> None:
+        if self._cue_conn is not None:
+            self._cue_conn.close()
+        self._cue_conn = None
+        self._cue_state = None
+
     def _observe_project_locked(self, project_path: str) -> None:
         stat = Path(project_path).stat()
         file_id = (stat.st_dev, stat.st_ino)
@@ -144,3 +207,4 @@ class CodingContextCache:
         self._sentence_units.clear()
         self._sentence_chars = 0
         self._sentence_unit_count = 0
+        self._close_cue_index_locked()

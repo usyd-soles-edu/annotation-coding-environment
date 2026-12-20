@@ -75,7 +75,7 @@ async def import_page(request: Request):
     conn = next(db_gen)
     try:
         project = get_project(conn)
-        sources = list_sources(conn)
+        source_count = count_sources(conn)
     finally:
         db_gen.close()
 
@@ -85,7 +85,7 @@ async def import_page(request: Request):
         "import.html",
         {
             "project_name": project["name"],
-            "source_count": len(sources),
+            "source_count": source_count,
         },
     )
 

@@ -196,6 +196,29 @@ class TestAppStartup:
         assert resp.status_code == 302
         assert resp.headers["location"] == "/"
 
+    def test_import_counts_sources_without_loading_source_records(self, app, tmp_path, monkeypatch):
+        from ace.db.connection import create_project
+        from ace.models.source import add_source
+        import ace.routes.pages as pages
+
+        project = tmp_path / "import-count.ace"
+        conn = create_project(str(project), "Import Count Test")
+        add_source(conn, "S1", "First text.", "row", metadata={"blob": "x" * 2000})
+        add_source(conn, "S2", "Second text.", "row", metadata={"blob": "y" * 2000})
+        conn.close()
+
+        def fail_list_sources(_conn):
+            raise AssertionError("import_page should not load full source records")
+
+        monkeypatch.setattr(pages, "list_sources", fail_list_sources)
+
+        with TestClient(app) as c:
+            app.state.project_path = str(project)
+            resp = c.get("/import")
+            assert resp.status_code == 200
+            assert "2 sources" in resp.text
+            assert "x" * 200 not in resp.text
+
     def test_lifespan_sets_state(self, app):
         with TestClient(app):
             assert app.state.db is None
