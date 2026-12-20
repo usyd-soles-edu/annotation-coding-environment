@@ -1577,3 +1577,46 @@ def test_folder_import_confirm_preserves_preview_accounting(tmp_path):
         assert not conn.in_transaction
     finally:
         conn.close()
+
+
+def test_import_csv_accepts_147k_field_and_translates_field_limit_error(
+    tmp_path, monkeypatch
+):
+    """Issue #365: source CSV accepts >131,072-char fields and explains over-limit errors."""
+    import csv as _csv
+
+    from ace.services import importer as importer_mod
+    from ace.services.csv_limits import translate_csv_error
+
+    long_text = "a" * 147_000
+    csv_path = tmp_path / "long-transcript.csv"
+    csv_path.write_text(f"id,text\nP1,{long_text}\n", encoding="utf-8")
+
+    conn = create_project(tmp_path / "long.ace", "Long")
+    try:
+        count, _skipped, _ids = import_csv(
+            conn, csv_path, id_column="id", text_columns=["text"],
+        )
+        assert count == 1
+        sid = list_sources(conn)[0]["id"]
+        assert len(get_source_content(conn, sid)["content_text"]) == 147_000
+    finally:
+        conn.close()
+
+    # Over-limit csv.Error surfaces as a clear ValueError naming the limit.
+    err = translate_csv_error(_csv.Error("field larger than field limit (10485760)"))
+    assert isinstance(err, ValueError)
+    assert "10,485,760 characters" in str(err)
+
+    class RaisingReader:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        @property
+        def fieldnames(self):
+            raise _csv.Error("field larger than field limit (131072)")
+
+    monkeypatch.setattr(importer_mod.csv, "DictReader", RaisingReader)
+    with pytest.raises(ValueError, match="maximum supported field size"):
+        with importer_mod.stream_tabular(csv_path) as (_cols, rows):
+            list(rows)

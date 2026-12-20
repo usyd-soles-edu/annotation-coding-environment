@@ -17,6 +17,10 @@ from ace.models.codebook_invariants import (
     assert_parent_is_folder_or_root,
 )
 from ace.services.chord_assignment import assign_chord
+from ace.services.csv_limits import (
+    ensure_csv_field_size_limit,
+    translate_csv_error,
+)
 
 # Single-key shortcut slots: 10 digits (1-9, 0) + a-p minus n (15) +
 # r-y minus v and x (6) = 31. Reserved keys: q, x, z, n, v.
@@ -612,24 +616,28 @@ def _read_codebook_csv(
     path: str | Path, row_limit: int | None = None
 ) -> tuple[list[str], list[dict]]:
     path = Path(path)
+    ensure_csv_field_size_limit()
     for encoding in _CODEBOOK_CSV_ENCODINGS:
         try:
             with open(path, newline="", encoding=encoding) as f:
                 reader = csv.DictReader(f)
-                fieldnames = reader.fieldnames
-                if fieldnames is None:
-                    return [], []
-                _validate_codebook_headings(list(fieldnames))
-                rows = []
-                if row_limit is None:
-                    rows = list(reader)
-                else:
-                    iterator = iter(reader)
-                    for _ in range(max(row_limit, 0)):
-                        try:
-                            rows.append(next(iterator))
-                        except StopIteration:
-                            break
+                try:
+                    fieldnames = reader.fieldnames
+                    if fieldnames is None:
+                        return [], []
+                    _validate_codebook_headings(list(fieldnames))
+                    rows = []
+                    if row_limit is None:
+                        rows = list(reader)
+                    else:
+                        iterator = iter(reader)
+                        for _ in range(max(row_limit, 0)):
+                            try:
+                                rows.append(next(iterator))
+                            except StopIteration:
+                                break
+                except csv.Error as exc:
+                    raise translate_csv_error(exc) from exc
                 return list(fieldnames), rows
         except UnicodeDecodeError:
             continue
