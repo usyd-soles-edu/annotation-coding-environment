@@ -324,3 +324,48 @@ def test_undo_empty_returns_none():
 def test_redo_empty_returns_none():
     mgr = UndoManager()
     assert mgr.redo(None) is None
+
+
+def test_redo_annotation_drops_stale_entry_after_external_code_delete(project):
+    from ace.models.annotation import AnnotationRestoreConflictError
+
+    mgr = UndoManager()
+    conn = project["conn"]
+    code_id = project["code_id"]
+    other_code = add_code(conn, "Other", "#00AA00")
+
+    a_keep = add_annotation(conn, project["src1"], project["coder_id"], other_code, 0, 5, "Hello")
+    mgr.record_add(project["src1"], a_keep)
+    a_stale = add_annotation(conn, project["src2"], project["coder_id"], code_id, 0, 7, "Goodbye")
+    mgr.record_add(project["src2"], a_stale)
+
+    mgr.undo(conn)  # undoes a_stale
+    mgr.undo(conn)  # undoes a_keep
+    delete_code(conn, code_id)
+
+    mgr.redo(conn)
+    with pytest.raises(AnnotationRestoreConflictError, match="no longer active"):
+        mgr.redo(conn)
+    assert not mgr.can_redo()
+    assert get_annotations_for_source(conn, project["src2"], project["coder_id"]) == []
+
+
+def test_undo_skips_stale_entry_so_earlier_valid_entry_is_unblocked(project):
+    from ace.models.annotation import AnnotationRestoreConflictError, delete_annotation
+
+    mgr = UndoManager()
+    conn = project["conn"]
+    code_id = project["code_id"]
+    other_code = add_code(conn, "Other", "#00AA00")
+
+    a_valid = add_annotation(conn, project["src1"], project["coder_id"], other_code, 0, 5, "Hello")
+    mgr.record_add(project["src1"], a_valid)
+    a_stale = add_annotation(conn, project["src2"], project["coder_id"], code_id, 0, 7, "Goodbye")
+    delete_annotation(conn, a_stale)
+    mgr.record_delete(project["src2"], a_stale)
+    delete_code(conn, code_id)
+
+    with pytest.raises(AnnotationRestoreConflictError, match="no longer active"):
+        mgr.undo(conn)
+    mgr.undo(conn)
+    assert get_annotations_for_source(conn, project["src1"], project["coder_id"]) == []

@@ -450,6 +450,7 @@ def delete_code(
     Returns (affected_annotation_ids, affected_child_ids). Either can be empty.
     Caller passes both to restore_code() to undo.
     """
+    conn.execute("BEGIN IMMEDIATE")
     try:
         result = _delete_code_no_commit(conn, code_id)
         conn.commit()

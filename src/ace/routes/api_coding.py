@@ -16,6 +16,10 @@ from fastapi.responses import (
     Response,
 )
 
+from ace.models.annotation import (
+    AnnotationRestoreConflictError,
+    AnnotationWriteBusyError,
+)
 from ace.services.shared_source_position import remember_source_position
 
 
@@ -150,6 +154,25 @@ async def delete_annotation_route(
         )
 
 
+def _undo_conflict_response(
+    request: Request,
+    conn,
+    coder_id: str,
+    current_index: int,
+    *,
+    codebook_mode: str,
+    message: str,
+) -> Response:
+    if codebook_mode == "coding":
+        status_html = _oob_status(message, "err").body.decode()
+        return HTMLResponse(
+            _render_full_coding_oob(
+                request, conn, coder_id, current_index, include_sidebar=True,
+            ) + status_html
+        )
+    return _with_headers(_oob_status(message, "err"), {"HX-Reswap": "none"})
+
+
 @router.post("/undo")
 async def undo_route(
     request: Request,
@@ -172,6 +195,17 @@ async def undo_route(
 
         try:
             result = mgr.undo(conn)
+        except AnnotationRestoreConflictError as exc:
+            return _undo_conflict_response(
+                request, conn, coder_id, current_index,
+                codebook_mode=codebook_mode,
+                message=f"Cannot undo: {exc}",
+            )
+        except AnnotationWriteBusyError:
+            return _with_headers(
+                _oob_status("Another window is updating this project. Try again.", "err"),
+                no_swap,
+            )
         except Exception:
             logger.exception("Undo failed")
             return _with_headers(_oob_status("Undo failed", "err"), no_swap)
@@ -207,6 +241,17 @@ async def redo_route(
 
         try:
             result = mgr.redo(conn)
+        except AnnotationRestoreConflictError as exc:
+            return _undo_conflict_response(
+                request, conn, coder_id, current_index,
+                codebook_mode=codebook_mode,
+                message=f"Cannot redo: {exc}",
+            )
+        except AnnotationWriteBusyError:
+            return _with_headers(
+                _oob_status("Another window is updating this project. Try again.", "err"),
+                no_swap,
+            )
         except Exception:
             logger.exception("Redo failed")
             return _with_headers(_oob_status("Redo failed", "err"), no_swap)
