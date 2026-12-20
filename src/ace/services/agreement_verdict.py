@@ -26,12 +26,13 @@ _CODE_COLOURS = {
     "tentative": "amber",
     "unreliable": "red",
     "insufficient": "grey",
+    "not used": "grey",
 }
 
 
 @dataclass
 class CodeVerdict:
-    status: str  # "reliable", "tentative", "unreliable", "insufficient"
+    status: str  # "reliable", "tentative", "unreliable", "insufficient", "not used"
     colour: str  # "green", "amber", "red", "grey"
     paradox: bool
     guidance: str
@@ -73,6 +74,8 @@ def _meta_line(m: CodeMetrics, paradox: bool = False, pairwise: bool = False) ->
         f"Conger {_fmt(m.congers_kappa)}",
         f"B-P {_fmt(m.brennan_prediger)}",
     ]
+    if m.n_coded_positions is not None:
+        parts.append(f"{m.n_coded_positions} of {m.n_positions} positions coded")
     if not pairwise:
         parts.append(f"{m.n_sources} sources")
     return " \u00b7 ".join(parts)
@@ -97,7 +100,10 @@ def _is_paradox(m: CodeMetrics) -> bool:
 
 
 def _status_for_metrics(m: CodeMetrics) -> str:
-    if m.n_positions < _MIN_POSITIONS or m.gwets_ac1 is None:
+    if m.n_coded_positions == 0:
+        return "not used"
+    evidence = m.n_coded_positions if m.n_coded_positions is not None else m.n_positions
+    if evidence < _MIN_POSITIONS or m.gwets_ac1 is None:
         return "insufficient"
     if m.gwets_ac1 >= _RELIABLE:
         return "reliable"
@@ -133,8 +139,27 @@ def _guidance_for_code(
     paradox: bool,
     pairwise: bool,
 ) -> str:
+    if status == "not used":
+        if pairwise:
+            return (
+                "This coder pair did not apply any code in the compared sources. "
+                "Agreement reflects shared absence only and does not validate "
+                "coding consistency."
+            )
+        return (
+            "No coder applied this code in the compared sources. Agreement "
+            "reflects shared absence only and does not validate the code "
+            "definition."
+        )
     if status == "insufficient":
         subject = "This coder pair" if pairwise else "This code"
+        if m.n_coded_positions is not None:
+            return (
+                f"{subject} has {m.n_coded_positions} coded positions (out of "
+                f"{m.n_positions} compared positions); ACE needs at least "
+                f"{_MIN_POSITIONS} coded positions before the agreement verdict "
+                "is meaningful."
+            )
         return (
             f"{subject} has {m.n_positions} coded positions; ACE needs at least "
             f"{_MIN_POSITIONS} before the agreement verdict is meaningful."
@@ -231,6 +256,27 @@ def _names_with_colour(
     return [name for name, verdict in code_verdicts.items() if verdict.colour == colour]
 
 
+def _unassessed_summary(n_unused: int, n_insufficient: int) -> str:
+    parts: list[str] = []
+    if n_unused:
+        parts.append(f"{n_unused} not used")
+    if n_insufficient:
+        parts.append(f"{n_insufficient} insufficient")
+    return ", ".join(parts)
+
+
+def _unassessed_paragraph(n_unused: int, n_insufficient: int) -> str | None:
+    total = n_unused + n_insufficient
+    if total == 0:
+        return None
+    word = "code" if total == 1 else "codes"
+    verb = "has" if total == 1 else "have"
+    return (
+        f"{total} {word} {verb} too little coded data to assess "
+        f"({_unassessed_summary(n_unused, n_insufficient)})."
+    )
+
+
 def classify_overall(
     result: AgreementResult,
     code_verdicts: dict[str, CodeVerdict],
@@ -245,9 +291,38 @@ def classify_overall(
         code_index = {}
 
     overall_ac1 = result.overall.gwets_ac1
+    overall_evidence = (
+        result.overall.n_coded_positions
+        if result.overall.n_coded_positions is not None
+        else result.overall.n_positions
+    )
+    n_unused = sum(1 for v in code_verdicts.values() if v.status == "not used")
+    n_insufficient = sum(1 for v in code_verdicts.values() if v.status == "insufficient")
+    unassessed_count = n_unused + n_insufficient
+    assessed_count = len(code_verdicts) - unassessed_count
 
     # Apply the same minimum-data rule as the overall table row and each code.
-    if overall_ac1 is None or result.overall.n_positions < _MIN_POSITIONS:
+    if (
+        overall_ac1 is None
+        or overall_evidence < _MIN_POSITIONS
+        or (code_verdicts and assessed_count == 0)
+    ):
+        if overall_evidence == 0:
+            return _verdict(
+                "grey",
+                "Not enough data",
+                "No coder applied any code in the compared sources. Agreement "
+                "reflects shared absence only and does not validate the codebook.",
+            )
+        if code_verdicts and assessed_count == 0:
+            return _verdict(
+                "grey",
+                "Not enough data",
+                f"None of the {len(code_verdicts)} codes has enough coded data "
+                f"for an individual verdict ({_unassessed_summary(n_unused, n_insufficient)}). "
+                "Pooling across codes cannot substitute for coded evidence — "
+                "annotate more shared sources, then try again.",
+            )
         return _verdict(
             "grey",
             "Not enough data",
@@ -259,9 +334,19 @@ def classify_overall(
     card_colour = _card_colour_for_ac1(overall_ac1)
     amber_names = _names_with_colour(code_verdicts, "amber")
     red_names = _names_with_colour(code_verdicts, "red")
+    unassessed_note = _unassessed_paragraph(n_unused, n_insufficient)
+    extra = (unassessed_note,) if unassessed_note else ()
 
     if card_colour == "green":
         if not amber_names and not red_names:
+            if unassessed_count > 0:
+                code_word = "code" if assessed_count == 1 else "codes"
+                return _verdict(
+                    "green",
+                    "Strong agreement",
+                    f"Agreement is strong across the {assessed_count} assessed {code_word}.",
+                    *extra,
+                )
             return _verdict(
                 "green",
                 "Strong agreement",
@@ -276,6 +361,7 @@ def classify_overall(
                 "Agreement is strong overall, but the following codes are flagged "
                 "in red. Review them before using their coded data in analysis.",
                 code_list,
+                *extra,
             )
         code_list = _code_list(amber_names, "amber", code_index)
         return _verdict(
@@ -285,10 +371,19 @@ def classify_overall(
             "but the following fall in the tentative range. Review their "
             "definitions and boundary cases with your team.",
             code_list,
+            *extra,
         )
 
     if card_colour == "amber":
         if not red_names:
+            if not amber_names:
+                return _verdict(
+                    "amber",
+                    "Tentative agreement",
+                    "Overall agreement is moderate. Review definitions and "
+                    "boundary cases with your team before dividing the remaining work.",
+                    *extra,
+                )
             code_list = _code_list(amber_names, "amber", code_index)
             return _verdict(
                 "amber",
@@ -297,6 +392,7 @@ def classify_overall(
                 "range. Review the definitions and boundary cases for the following "
                 "with your team before dividing the remaining work.",
                 code_list,
+                *extra,
             )
         code_list = _code_list(red_names, "red", code_index)
         return _verdict(
@@ -307,6 +403,7 @@ def classify_overall(
             "revised before their data are used in analysis. Focus your next "
             "calibration session on:",
             code_list,
+            *extra,
         )
 
     # card_colour == "red"
@@ -318,4 +415,5 @@ def classify_overall(
         "We recommend: (1) meet to discuss where and why you disagreed on specific "
         "examples, (2) revise definitions based on that discussion, "
         "(3) independently code 2\u20133 shared sources, then re-run this check.",
+        *extra,
     )

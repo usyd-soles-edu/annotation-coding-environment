@@ -890,6 +890,7 @@ def test_export_summary_csv_has_metadata_and_overall(client_with_agreement_files
     rows = list(reader)
     assert reader.fieldnames[:4] == ["export_date", "files", "coders", "code"]
     assert "n_sources" in reader.fieldnames
+    assert "n_coded_positions" in reader.fieldnames
     assert any(row["code"] == "Overall" for row in rows)
 
 

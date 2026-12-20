@@ -48,6 +48,7 @@ class CodeMetrics:
     percent_agreement: float
     n_positions: int
     n_sources: int = 0
+    n_coded_positions: int | None = None
     cohens_kappa: float | None = None
     krippendorffs_alpha: float | None = None
     fleiss_kappa: float | None = None
