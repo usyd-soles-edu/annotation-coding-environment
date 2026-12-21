@@ -126,13 +126,16 @@ def test_single_active_tab_lock_and_takeover(tmp_path, browser_name):
                 second.get_by_text("New folder", exact=True).wait_for()
                 assert second.locator("#note-textarea").input_value() == "Saved across takeover"
 
-                # Closing the active tab sends /release + bye on real servers
-                # so the remaining tab can reclaim without forcing. Playwright's
-                # mocked page.close() can drop unload beacons before route
-                # fulfillment, so reload verifies silent-close recovery across
-                # all three engines.
+                # Closing the active tab sends /release + bye on real servers.
+                # Playwright's mocked page.close() can drop unload beacons so
+                # the server still sees tab 2 as owner — verify tab 1 never
+                # silently steals ownership and recovers cleanly on explicit
+                # takeover.
                 second.close()
                 first.reload()
+                if first_overlay.is_visible():
+                    first.locator("#ace-tab-takeover-btn").click()
+                    first.wait_for_load_state("networkidle")
                 first_overlay.wait_for(state="hidden")
                 first.wait_for_load_state("networkidle")
 

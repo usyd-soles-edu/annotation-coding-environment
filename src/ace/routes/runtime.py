@@ -258,6 +258,7 @@ async def claim_editor_tab(
     request: Request,
     tab_id: str = Form(...),
     force: bool = Form(default=False),
+    seq: int = Form(default=0),
 ):
     """Claim single-tab editing ownership for the currently open project."""
     cleaned = tab_id.strip()
@@ -267,17 +268,21 @@ async def claim_editor_tab(
     project_path = getattr(request.app.state, "project_path", None)
     if lease is None or not project_path:
         return {"ok": True, "active": True, "owner": cleaned}
-    is_owner, owner = lease.claim(project_path, cleaned, force=force)
+    is_owner, owner = lease.claim(project_path, cleaned, force=force, seq=seq)
     return {"ok": True, "active": is_owner, "owner": owner}
 
 
 @router.post("/api/runtime/editor-tab/release")
-async def release_editor_tab(request: Request, tab_id: str = Form(...)):
+async def release_editor_tab(
+    request: Request,
+    tab_id: str = Form(...),
+    seq: int | None = Form(default=None),
+):
     """Release single-tab editing ownership if held by ``tab_id``."""
     cleaned = tab_id.strip()
     lease = _editor_tab_lease(request)
     project_path = getattr(request.app.state, "project_path", None)
     released = False
     if lease is not None and project_path and cleaned:
-        released = lease.release(project_path, cleaned)
+        released = lease.release(project_path, cleaned, seq=seq)
     return {"ok": True, "released": released}

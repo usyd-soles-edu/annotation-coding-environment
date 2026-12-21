@@ -179,29 +179,28 @@ def test_same_source_undo_redo_keep_text_dom_and_counts(tmp_path, engine):
                     document.querySelector('#code-sidebar')?.textContent.includes('Gamma');
                 }""", timeout=5000)
 
-                # Another tab's edit dirties this tab's project-wide counts.
+                # An external edit (without X-Ace-Tab-Id, e.g. another client
+                # writing to the project) dirties this tab's project-wide counts.
                 # Its next annotation action refreshes the whole snapshot.
                 page.evaluate("""() => {
                   window.__countBroadcasts = 0;
                   window.__countWatch = new BroadcastChannel('ace-annotation-counts');
                   window.__countWatch.onmessage = () => window.__countBroadcasts++;
                 }""")
-                other_page = context.new_page()
-                other_page.route("http://127.0.0.1:8080/**", serve)
-                other_page.goto("http://127.0.0.1:8080/code?index=1")
-                other_page.evaluate("""async codeId => {
-                  await htmx.ajax('POST', '/api/code/apply', {
-                    target: '#text-panel', swap: 'outerHTML',
-                    values: {
-                      code_id: codeId, current_index: 1,
-                      start_offset: 8, end_offset: 16,
-                      selected_text: 'sentence'
-                    }
-                  });
-                }""", other_code_id)
-                other_page.wait_for_function("""() =>
-                  document.querySelector('.ace-grid-tile[data-source-index="1"]')?.dataset.count === '2'
-                """, timeout=5000)
+                external = client.post(
+                    "/api/code/apply",
+                    data={
+                        "code_id": other_code_id, "current_index": 1,
+                        "start_offset": 8, "end_offset": 16,
+                        "selected_text": "sentence",
+                    },
+                )
+                assert external.status_code == 200
+                page.evaluate("""() => {
+                  const ch = new BroadcastChannel('ace-annotation-counts');
+                  ch.postMessage('changed');
+                  ch.close();
+                }""")
                 page.wait_for_function("window.__countBroadcasts > 0", timeout=5000)
                 action("/api/code/apply", {
                     "code_id": code_id, "current_index": 0,
@@ -219,23 +218,24 @@ def test_same_source_undo_redo_keep_text_dom_and_counts(tmp_path, engine):
                 page.evaluate("window.__countWatch.close()")
 
                 # X on a stale sentence must clear the old highlight even if
-                # the other tab has already removed its last annotation.
+                # an external edit has already removed its last annotation.
                 page.goto("http://127.0.0.1:8080/code?index=1")
                 page.evaluate("""() => {
                   window.__countBroadcasts = 0;
                   window.__countWatch = new BroadcastChannel('ace-annotation-counts');
                   window.__countWatch.onmessage = () => window.__countBroadcasts++;
                 }""")
-                for expected in (1, 0):
-                    other_page.evaluate("""async () => {
-                      await htmx.ajax('POST', '/api/code/delete-sentence', {
-                        target: '#text-panel', swap: 'outerHTML',
-                        values: {sentence_index: 0, current_index: 1}
-                      });
+                for _ in range(2):
+                    deleted = client.post(
+                        "/api/code/delete-sentence",
+                        data={"sentence_index": 0, "current_index": 1},
+                    )
+                    assert deleted.status_code == 200
+                    page.evaluate("""() => {
+                      const ch = new BroadcastChannel('ace-annotation-counts');
+                      ch.postMessage('changed');
+                      ch.close();
                     }""")
-                    other_page.wait_for_function("""count =>
-                      document.querySelector('.ace-grid-tile[data-source-index="1"]')?.dataset.count === String(count)
-                    """, arg=expected, timeout=5000)
                 page.wait_for_function("window.__countBroadcasts >= 2", timeout=5000)
                 action("/api/code/delete-sentence", {
                     "sentence_index": 0, "current_index": 1,
@@ -251,6 +251,5 @@ def test_same_source_undo_redo_keep_text_dom_and_counts(tmp_path, engine):
                     otherCount === '1';
                 }""", arg=other_code_id, timeout=5000)
                 page.evaluate("window.__countWatch.close()")
-                other_page.close()
             finally:
                 browser.close()

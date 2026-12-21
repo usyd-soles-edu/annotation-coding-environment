@@ -58,12 +58,11 @@
   // Enforce a single active editing tab per project using BroadcastChannel
   // plus a server-side active-tab lease. A per-document ID avoids
   // sessionStorage IDs copied by Duplicate Tab.
-  const _TAB_HANDOFF_KEY = "ace-tab-handoff-id";
+  const _TAB_HANDOFF_KEY = "ace-tab-handoff";
   let _codebookTabChannel = null;
   let _tabState = "starting"; // "starting" | "active" | "yielding" | "locked"
   let _tabClaimGen = 0;
   let _handoffReloading = false;
-  let _codebookTabClaimTimer = null;
   let _codebookTabByeTimer = null;
   let _codebookTabYieldFallbackTimer = null;
   let _codebookTabTakeoverTimer = null;
@@ -73,21 +72,43 @@
   let _previousActiveElement = null;
   const _codebookActivePeers = new Set();
 
-  function _consumeHandoffTabId() {
+  function _consumeHandoff() {
     try {
-      const id = sessionStorage.getItem(_TAB_HANDOFF_KEY);
-      if (id) {
-        sessionStorage.removeItem(_TAB_HANDOFF_KEY);
-        return id;
+      const raw = sessionStorage.getItem(_TAB_HANDOFF_KEY);
+      if (!raw) return null;
+      sessionStorage.removeItem(_TAB_HANDOFF_KEY);
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.id === "string" && parsed.id) {
+        const prevSeq = Number.isInteger(parsed.seq) ? parsed.seq : 0;
+        return { id: parsed.id, seq: prevSeq + 1 };
       }
     } catch (_) {}
     return null;
   }
 
-  const _codebookTabId = _consumeHandoffTabId() || (
+  function _saveHandoff() {
+    try {
+      sessionStorage.setItem(
+        _TAB_HANDOFF_KEY,
+        JSON.stringify({ id: _codebookTabId, seq: _codebookTabSeq })
+      );
+    } catch (_) {}
+  }
+
+  const _handoff = _consumeHandoff();
+  const _codebookTabId = _handoff ? _handoff.id : (
     typeof window.crypto?.randomUUID === "function"
       ? window.crypto.randomUUID() : String(Date.now()) + "-" + Math.random()
   );
+  const _codebookTabSeq = _handoff ? _handoff.seq : 0;
+
+  function _setTabNoteLocked(locked) {
+    if (locked) {
+      if (typeof window.aceLockNoteEditing === "function") window.aceLockNoteEditing();
+    } else {
+      if (typeof window.aceUnlockNoteEditing === "function") window.aceUnlockNoteEditing();
+    }
+  }
 
   const _TAB_LOCK_MESSAGES = {
     existing: {
@@ -177,10 +198,6 @@
   }
 
   function _clearTabTimers() {
-    if (_codebookTabClaimTimer) {
-      clearTimeout(_codebookTabClaimTimer);
-      _codebookTabClaimTimer = null;
-    }
     if (_codebookTabByeTimer) {
       clearTimeout(_codebookTabByeTimer);
       _codebookTabByeTimer = null;
@@ -200,9 +217,7 @@
       }
       _tabState = "locked";
       _tabLockReason = nextReason;
-      if (typeof window.aceLockNoteEditing === "function") {
-        window.aceLockNoteEditing(true);
-      }
+      _setTabNoteLocked(true);
       _closeCompetingOverlays();
       const msg = _TAB_LOCK_MESSAGES[nextReason];
       const dialog = _ensureTabLockDialog();
@@ -228,9 +243,7 @@
     } else {
       _tabState = "active";
       delete document.body.dataset.aceTabLocked;
-      if (typeof window.aceLockNoteEditing === "function") {
-        window.aceLockNoteEditing(false);
-      }
+      _setTabNoteLocked(false);
       if (_codebookTabDialog && _codebookTabDialog.open) {
         try { _codebookTabDialog.close(); } catch (_) {}
       }
@@ -259,7 +272,10 @@
   }
 
   async function _postEditorTabLease(path, force) {
-    const body = new URLSearchParams({ tab_id: _codebookTabId });
+    const body = new URLSearchParams({
+      tab_id: _codebookTabId,
+      seq: String(_codebookTabSeq),
+    });
     if (force !== undefined) body.set("force", force ? "true" : "false");
     const resp = await fetch(path, {
       method: "POST",
@@ -272,7 +288,10 @@
   }
 
   function _releaseEditorTabBeacon() {
-    const data = new URLSearchParams({ tab_id: _codebookTabId });
+    const data = new URLSearchParams({
+      tab_id: _codebookTabId,
+      seq: String(_codebookTabSeq),
+    });
     if (typeof navigator.sendBeacon === "function") {
       try {
         if (navigator.sendBeacon("/api/runtime/editor-tab/release", data)) return;
@@ -285,9 +304,7 @@
     _clearTabTimers();
     _tabState = "active";
     _handoffReloading = true;
-    try {
-      sessionStorage.setItem(_TAB_HANDOFF_KEY, _codebookTabId);
-    } catch (_) {}
+    _saveHandoff();
     if (_codebookTabChannel) {
       _codebookActivePeers.clear();
       _codebookTabChannel.postMessage({ type: "claimed", id: _codebookTabId });
@@ -366,38 +383,10 @@
           }
           return;
         }
-        // If a live active peer already replied, lock right away. Otherwise
-        // stay briefly hidden while waiting for hello replies so reloads and
-        // crash recovery reclaim silently with zero lock flash.
-        if (_codebookActivePeers.size > 0) {
-          _setTabLocked(true, "existing");
-          return;
-        }
-        _clearTabTimers();
-        _codebookTabClaimTimer = setTimeout(function () {
-          _codebookTabClaimTimer = null;
-          if (myGen !== _tabClaimGen) return;
-          if (_codebookActivePeers.size > 0) {
-            _setTabLocked(true, "existing");
-            return;
-          }
-          const reclaimGen = ++_tabClaimGen;
-          void _postEditorTabLease("/api/runtime/editor-tab/claim", true)
-            .then(function (reclaimed) {
-              if (reclaimGen !== _tabClaimGen) return;
-              if (reclaimed && reclaimed.active) {
-                _setTabLocked(false);
-                if (_codebookTabChannel) {
-                  _codebookTabChannel.postMessage({ type: "claimed", id: _codebookTabId });
-                }
-              } else {
-                _setTabLocked(true, "existing");
-              }
-            })
-            .catch(function () {
-              if (reclaimGen === _tabClaimGen) _setTabLocked(true, "existing");
-            });
-        }, 140);
+        // Never silently force-claim when a different owner holds the lease:
+        // that owner may live in another browser/profile (no BroadcastChannel)
+        // or a throttled background tab. Wait for explicit takeover or release.
+        _setTabLocked(true, "existing");
       })
       .catch(function () {
         if (myGen === _tabClaimGen && _tabState === "starting") {
@@ -442,9 +431,7 @@
             _codebookTabYieldFallbackTimer = null;
           }
           _tabState = "active";
-          if (typeof window.aceLockNoteEditing === "function") {
-            window.aceLockNoteEditing(false);
-          }
+          _setTabNoteLocked(false);
         } else if (message.type === "hello") {
           if (_tabState === "active" || _tabState === "yielding") {
             _codebookTabChannel.postMessage({
@@ -463,9 +450,7 @@
         } else if (message.type === "takeover-request") {
           if (_tabState !== "active") return;
           _tabState = "yielding";
-          if (typeof window.aceLockNoteEditing === "function") {
-            window.aceLockNoteEditing(true);
-          }
+          _setTabNoteLocked(true);
           if (_codebookTabChannel) {
             _codebookTabChannel.postMessage({
               type: "takeover-flushing",
@@ -478,9 +463,7 @@
             _codebookTabYieldFallbackTimer = null;
             if (_tabState === "yielding") {
               _tabState = "active";
-              if (typeof window.aceLockNoteEditing === "function") {
-                window.aceLockNoteEditing(false);
-              }
+              _setTabNoteLocked(false);
             }
           }, 2000);
           void _flushNotesBestEffort(1000).finally(function () {
@@ -535,7 +518,13 @@
     _resolveTakeoverWaiters();
     const shouldRelease = !_handoffReloading && (_tabState === "active" || _tabState === "yielding");
     _tabState = "starting";
-    if (shouldRelease) _releaseEditorTabBeacon();
+    if (shouldRelease) {
+      // Preserve (id, seq) in per-tab sessionStorage so a same-tab reload or
+      // /code <-> /code/{id}/view transition reclaims seamlessly at seq + 1
+      // even if this release beacon lands after the new page's claim.
+      _saveHandoff();
+      _releaseEditorTabBeacon();
+    }
     if (_codebookTabChannel) {
       if (!_handoffReloading) {
         _codebookTabChannel.postMessage({ type: "bye", id: _codebookTabId });

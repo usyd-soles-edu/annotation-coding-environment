@@ -33,6 +33,14 @@ def test_lease_claim_takeover_and_release():
     assert lease.current_owner("/p.ace") is None
     assert lease.is_allowed("/p.ace", "tab-a") is True
 
+    # Stale release beacon with an older seq must not clear a reloaded lease.
+    assert lease.claim("/p.ace", "tab-c", seq=0) == (True, "tab-c")
+    assert lease.claim("/p.ace", "tab-c", seq=1) == (True, "tab-c")
+    assert lease.release("/p.ace", "tab-c", seq=0) is False
+    assert lease.current_owner("/p.ace") == "tab-c"
+    assert lease.release("/p.ace", "tab-c", seq=1) is True
+    assert lease.current_owner("/p.ace") is None
+
 
 def test_displaced_tab_writes_and_navigation_are_rejected(tmp_path):
     project = tmp_path / "lease.ace"

@@ -439,11 +439,6 @@ async function aceFlushNoteIfDirty() {
   }
 }
 window.aceFlushNoteIfDirty = aceFlushNoteIfDirty;
-window.aceLockNoteEditing = function (locked) {
-  const ta = document.getElementById("note-textarea");
-  if (!ta) return;
-  ta.readOnly = !!locked;
-};
 
 document.addEventListener("click", function (e) {
   if (e.target.closest("#note-pill")) {
