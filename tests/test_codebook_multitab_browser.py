@@ -1,4 +1,4 @@
-"""Warn when two same-origin tabs can edit the current codebook."""
+"""Enforce a single active coding/audit editing tab per project (#410)."""
 
 from urllib.parse import urlsplit
 
@@ -14,7 +14,7 @@ from ace.models.source import add_source
 
 @pytest.mark.slow
 @pytest.mark.parametrize("browser_name", ["chromium", "firefox", "webkit"])
-def test_two_codebook_tabs_warn_until_one_closes(tmp_path, browser_name):
+def test_single_active_tab_lock_and_takeover(tmp_path, browser_name):
     sync_api = pytest.importorskip("playwright.sync_api")
     project = tmp_path / "two-tabs.ace"
     conn = create_project(str(project), "Two tabs")
@@ -57,13 +57,25 @@ def test_two_codebook_tabs_warn_until_one_closes(tmp_path, browser_name):
                 context.route("http://127.0.0.1:8080/**", serve_from_test_client)
                 first = context.new_page()
                 first.goto("http://127.0.0.1:8080/code")
-                warning = first.locator(".ace-codebook-tab-warning")
-                assert not warning.is_visible()
+                first_overlay = first.locator("#ace-tab-lock-overlay")
+                assert first_overlay.count() == 0 or not first_overlay.is_visible()
 
+                # Opening a second coding tab locks the second tab and leaves
+                # the first tab fully active.
                 second = context.new_page()
                 second.goto("http://127.0.0.1:8080/code")
-                warning.wait_for(state="visible")
-                second.locator(".ace-codebook-tab-warning").wait_for(state="visible")
+                second_overlay = second.locator("#ace-tab-lock-overlay")
+                second_overlay.wait_for(state="visible")
+                assert "open in another tab" in second_overlay.inner_text()
+                assert first_overlay.count() == 0 or not first_overlay.is_visible()
+
+                # Shortcuts pressed while the takeover button is focused must
+                # not leak into the locked coding screen.
+                second.keyboard.press("?")
+                assert second.locator("dialog[open]:not(#ace-tab-lock-overlay)").count() == 0
+                assert second.locator("html").get_attribute("data-ace-note-open") != "1"
+                second.keyboard.press("n")
+                assert second.locator("html").get_attribute("data-ace-note-open") != "1"
 
                 # Playwright's fulfilled attachment navigation destroys the
                 # intercepted WebKit page. Check this path in the other two
@@ -71,53 +83,67 @@ def test_two_codebook_tabs_warn_until_one_closes(tmp_path, browser_name):
                 if browser_name != "webkit":
                     with first.expect_download():
                         first.evaluate("window.location.href = '/api/codes/export'")
-                    assert warning.is_visible()
+                    assert first_overlay.count() == 0 or not first_overlay.is_visible()
 
-                # Replacing the sidebar must not make the warning disappear.
+                # Active tab edits codebook, edits a note, and opens a dialog
+                # (cheatsheet) right before takeover.
                 first.evaluate("""() => htmx.ajax('POST', '/api/codes/folder', {
                     target: '#text-panel', swap: 'outerHTML',
                     values: { name: 'New folder', current_index: 0 }
                 })""")
                 first.get_by_text("New folder", exact=True).wait_for()
-                assert warning.is_visible()
+                first.keyboard.press("n")
+                first.keyboard.press("n")
+                first.locator("#note-textarea").fill("Saved across takeover")
+                first.locator("#note-textarea").press("Escape")
+                first.locator("#note-textarea").press("Escape")
+                first.keyboard.press("?")
+                first.locator("dialog[open]:not(#ace-tab-lock-overlay)").wait_for(state="visible")
 
-                search = second.locator("#code-search-input")
-                search.fill("New folder")
-                with second.expect_response("**/api/codes/folder") as duplicate_folder:
-                    search.press("Shift+Enter")
-                assert "already exists" in duplicate_folder.value.text()
-                second.wait_for_function(
-                    "expected => document.querySelector('#ace-statusbar-event')?.textContent === expected",
-                    arg="A folder named 'New folder' already exists.",
-                )
-                assert second.locator("#text-panel").count() == 1
-                assert second.locator("#code-sidebar").count() == 1
+                # Displaced tab cannot sneak a write past the server lease.
+                blocked_status = second.evaluate("""async () => {
+                    const resp = await fetch('/api/codes', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/x-www-form-urlencoded',
+                            'X-Ace-Tab-Id': window.__aceEditorTabId,
+                        },
+                        body: 'name=Sneaky&current_index=0',
+                    });
+                    return resp.status;
+                }""")
+                assert blocked_status == 409
 
-                first.evaluate("""() => htmx.ajax('POST', '/api/codes', {
-                    target: '#code-sidebar', swap: 'outerHTML',
-                    values: { name: 'New code', current_index: 0 }
-                })""")
-                first.get_by_text("New code", exact=True).wait_for()
-                search.fill("New code")
-                with second.expect_response("**/api/codes") as duplicate_code:
-                    search.press("Control+Enter")
-                assert "already exists" in duplicate_code.value.text()
-                second.wait_for_function(
-                    "expected => document.querySelector('#ace-statusbar-event')?.textContent === expected",
-                    arg="A code named 'New code' already exists.",
-                )
-                assert second.locator("#text-panel").count() == 1
-                assert second.locator("#code-sidebar").count() == 1
+                # Clicking "Use this tab instead" flushes tab 1's note, closes
+                # tab 1's open dialog, locks tab 1, and reloads tab 2 fresh so
+                # tab 2 sees both "New folder" and the saved note.
+                second.locator("#ace-tab-takeover-btn").click()
+                first_overlay.wait_for(state="visible")
+                assert "moved to another tab" in first_overlay.inner_text()
+                assert first.locator("dialog[open]:not(#ace-tab-lock-overlay)").count() == 0
+                second.wait_for_load_state("networkidle")
+                second_overlay.wait_for(state="hidden")
+                second.get_by_text("New folder", exact=True).wait_for()
+                assert second.locator("#note-textarea").input_value() == "Saved across takeover"
 
+                # Closing the active tab sends /release + bye on real servers.
+                # Playwright's mocked page.close() can drop unload beacons so
+                # the server still sees tab 2 as owner — verify tab 1 never
+                # silently steals ownership and recovers cleanly on explicit
+                # takeover.
                 second.close()
                 first.reload()
-                warning.wait_for(state="hidden")
+                if first_overlay.is_visible():
+                    first.locator("#ace-tab-takeover-btn").click()
+                    first.wait_for_load_state("networkidle")
+                first_overlay.wait_for(state="hidden")
+                first.wait_for_load_state("networkidle")
 
-                # The audit page has the same editable codebook and must
-                # participate in the same warning.
+                # The audit page shares the same single-active-tab lock.
                 audit = context.new_page()
                 audit.goto(f"http://127.0.0.1:8080/code/{code_id}/view")
-                warning.wait_for(state="visible")
-                audit.locator(".ace-codebook-tab-warning").wait_for(state="visible")
+                audit_overlay = audit.locator("#ace-tab-lock-overlay")
+                audit_overlay.wait_for(state="visible")
+                assert first_overlay.count() == 0 or not first_overlay.is_visible()
             finally:
                 browser.close()

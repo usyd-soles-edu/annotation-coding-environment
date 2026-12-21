@@ -437,14 +437,24 @@
       });
       return;
     }
+    const headers = { "Content-Type": "application/x-www-form-urlencoded" };
+    if (window.__aceEditorTabId) headers["X-Ace-Tab-Id"] = window.__aceEditorTabId;
     fetch(envelope.path, {
       method: "PUT",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers,
       body: new URLSearchParams(requestValues),
     }).then((response) => {
+      if (response.status === 409 && response.headers.get("X-Ace-Tab-Displaced") === "1") {
+        inFlightMetadataSave = null;
+        queuedMetadataSave = null;
+        pendingMetadataSave = null;
+        window.__aceMarkTabDisplaced?.();
+        return;
+      }
       if (!response.ok) throw new Error(`status ${response.status}`);
       finishMetadataSave(envelope.requestId, true);
     }).catch(() => {
+      if (!inFlightMetadataSave || inFlightMetadataSave.requestId !== envelope.requestId) return;
       showMetadataError("Code details could not be saved. Try again.", envelope, true);
       finishMetadataSave(envelope.requestId, false);
     });
@@ -546,6 +556,16 @@
       requestPath, detail.requestConfig?.parameters?.request_id,
     )) return;
     if (responseTriggersCodebookMutation(detail.xhr)) return;
+    if (
+      detail.xhr?.status === 409 &&
+      detail.xhr.getResponseHeader("X-Ace-Tab-Displaced") === "1"
+    ) {
+      inFlightMetadataSave = null;
+      queuedMetadataSave = null;
+      pendingMetadataSave = null;
+      window.__aceMarkTabDisplaced?.();
+      return;
+    }
     const failed = inFlightMetadataSave;
     let message = "Code details could not be saved. Try again.";
     const responseText = detail.xhr?.responseText || "";

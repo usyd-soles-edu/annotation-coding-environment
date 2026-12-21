@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 from ace.db.connection import checkpoint_and_close
 from ace.db.schema import ACE_APPLICATION_ID
+from ace.services.active_tab import ActiveEditorTabLease
 from ace.services.browser_runtime import (
     BrowserRuntimeConfig,
     BrowserRuntimeMonitor,
@@ -101,6 +102,68 @@ class _CSRFMiddleware:
                 response = Response("CSRF origin rejected", status_code=403)
                 await response(scope, receive, send)
                 return
+
+        await self.app(scope, receive, send)
+
+
+class _EditorTabGuardMiddleware:
+    """Reject coding/codebook/note writes from displaced browser tabs.
+
+    Only enforced when the request carries ``X-Ace-Tab-Id`` so direct API
+    calls and automated route tests continue to work without tab claims.
+    """
+
+    _SAFE_METHODS = frozenset(("GET", "HEAD", "OPTIONS", "TRACE"))
+    _GUARDED_EXACT = frozenset((
+        "/api/codes",
+        "/api/undo",
+        "/api/redo",
+        "/api/navigation",
+    ))
+    _GUARDED_PREFIXES = (
+        "/api/code/",
+        "/api/codes/",
+        "/api/source-note/",
+    )
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        if request.method not in self._SAFE_METHODS:
+            path = request.url.path
+            guarded = (
+                path in self._GUARDED_EXACT
+                or any(path.startswith(prefix) for prefix in self._GUARDED_PREFIXES)
+            )
+            tab_id = request.headers.get("x-ace-tab-id", "").strip()
+            if guarded and tab_id:
+                app_state = scope["app"].state
+                lease = getattr(app_state, "active_editor_tabs", None)
+                project_path = getattr(app_state, "project_path", None)
+                if (
+                    lease is not None
+                    and project_path
+                    and not lease.is_allowed(project_path, tab_id)
+                ):
+                    response = Response(
+                        content=json.dumps(
+                            {"detail": "Editing moved to another tab."}
+                        ),
+                        status_code=409,
+                        media_type="application/json",
+                        headers={
+                            "HX-Reswap": "none",
+                            "X-Ace-Tab-Displaced": "1",
+                        },
+                    )
+                    await response(scope, receive, send)
+                    return
 
         await self.app(scope, receive, send)
 
@@ -324,6 +387,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
     app.state.migrated_paths = set()
     app.state.active_projects = set()
+    app.state.active_editor_tabs = ActiveEditorTabLease()
     app.state.coding_context_cache = CodingContextCache()
     app.state.browser_runtime_config = _runtime_config_from_env()
     runtime_file = app.state.browser_runtime_config.runtime_file
@@ -398,7 +462,7 @@ def create_app() -> FastAPI:
     # Exception handlers
     app.add_exception_handler(HtmxRedirect, _htmx_redirect_handler)
 
-    # Middleware (applied bottom-up: CSRF runs first, then session)
+    # Middleware (applied bottom-up: CSRF runs first, then tab guard, then session)
     # Cookies are shared across localhost ports. Each process needs a distinct
     # name as well as a distinct signing key. Use a browser-session cookie.
     app.add_middleware(
@@ -407,6 +471,7 @@ def create_app() -> FastAPI:
         session_cookie=f"ace_session_{secrets.token_hex(16)}",
         max_age=None,
     )
+    app.add_middleware(_EditorTabGuardMiddleware)
     app.add_middleware(_CSRFMiddleware)
 
     # Static files

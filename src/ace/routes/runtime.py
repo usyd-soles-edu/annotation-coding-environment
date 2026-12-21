@@ -247,3 +247,42 @@ async def quit_runtime(request: Request, background_tasks: BackgroundTasks):
     _require_launcher_session(request)
     background_tasks.add_task(request.app.state.browser_runtime_shutdown)
     return {"ok": True, "enabled": True}
+
+
+def _editor_tab_lease(request: Request):
+    return getattr(request.app.state, "active_editor_tabs", None)
+
+
+@router.post("/api/runtime/editor-tab/claim")
+async def claim_editor_tab(
+    request: Request,
+    tab_id: str = Form(...),
+    force: bool = Form(default=False),
+    seq: int = Form(default=0),
+):
+    """Claim single-tab editing ownership for the currently open project."""
+    cleaned = tab_id.strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="tab_id is required")
+    lease = _editor_tab_lease(request)
+    project_path = getattr(request.app.state, "project_path", None)
+    if lease is None or not project_path:
+        return {"ok": True, "active": True, "owner": cleaned}
+    is_owner, owner = lease.claim(project_path, cleaned, force=force, seq=seq)
+    return {"ok": True, "active": is_owner, "owner": owner}
+
+
+@router.post("/api/runtime/editor-tab/release")
+async def release_editor_tab(
+    request: Request,
+    tab_id: str = Form(...),
+    seq: int | None = Form(default=None),
+):
+    """Release single-tab editing ownership if held by ``tab_id``."""
+    cleaned = tab_id.strip()
+    lease = _editor_tab_lease(request)
+    project_path = getattr(request.app.state, "project_path", None)
+    released = False
+    if lease is not None and project_path and cleaned:
+        released = lease.release(project_path, cleaned, seq=seq)
+    return {"ok": True, "released": released}
