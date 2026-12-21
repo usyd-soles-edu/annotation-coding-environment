@@ -55,54 +55,525 @@
     return _getSidebarTreeController()?.applicationDisabled() ?? true;
   }
 
-  // Warn while another codebook page is open in this browser origin. A
-  // per-document ID avoids sessionStorage IDs copied by Duplicate Tab.
+  // Enforce a single active editing tab per project using BroadcastChannel
+  // plus a server-side active-tab lease. A per-document ID avoids
+  // sessionStorage IDs copied by Duplicate Tab.
+  const _TAB_HANDOFF_KEY = "ace-tab-handoff-id";
   let _codebookTabChannel = null;
-  const _codebookTabPeers = new Set();
-  const _codebookTabId = typeof window.crypto?.randomUUID === "function"
-    ? window.crypto.randomUUID() : String(Date.now()) + "-" + Math.random();
+  let _tabState = "starting"; // "starting" | "active" | "yielding" | "locked"
+  let _tabClaimGen = 0;
+  let _handoffReloading = false;
+  let _codebookTabClaimTimer = null;
+  let _codebookTabByeTimer = null;
+  let _codebookTabYieldFallbackTimer = null;
+  let _codebookTabTakeoverTimer = null;
+  let _codebookTabTakeoverWaiters = [];
+  let _codebookTabDialog = null;
+  let _tabLockReason = "existing";
+  let _previousActiveElement = null;
+  const _codebookActivePeers = new Set();
 
-  function _showCodebookTabWarning() {
-    if (_codebookTabPeers.size) {
-      document.body.dataset.aceOtherCodebookTab = "1";
+  function _consumeHandoffTabId() {
+    try {
+      const id = sessionStorage.getItem(_TAB_HANDOFF_KEY);
+      if (id) {
+        sessionStorage.removeItem(_TAB_HANDOFF_KEY);
+        return id;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  const _codebookTabId = _consumeHandoffTabId() || (
+    typeof window.crypto?.randomUUID === "function"
+      ? window.crypto.randomUUID() : String(Date.now()) + "-" + Math.random()
+  );
+
+  const _TAB_LOCK_MESSAGES = {
+    existing: {
+      title: "This project is open in another tab",
+      body: "ACE allows editing in one tab at a time to prevent conflicting changes.",
+    },
+    displaced: {
+      title: "Editing moved to another tab",
+      body: "This tab is paused while another tab is active.",
+    },
+  };
+
+  function _ensureTabLockDialog() {
+    if (_codebookTabDialog && _codebookTabDialog.isConnected) return _codebookTabDialog;
+    const dialog = document.createElement("dialog");
+    dialog.id = "ace-tab-lock-overlay";
+    dialog.className = "ace-tab-lock-overlay";
+    dialog.setAttribute("aria-labelledby", "ace-tab-lock-title");
+    dialog.setAttribute("aria-describedby", "ace-tab-lock-desc");
+
+    dialog.addEventListener("cancel", function (evt) {
+      evt.preventDefault();
+    });
+
+    const card = document.createElement("div");
+    card.className = "ace-tab-lock-card";
+
+    const title = document.createElement("h2");
+    title.id = "ace-tab-lock-title";
+    title.className = "ace-tab-lock-title";
+
+    const desc = document.createElement("p");
+    desc.id = "ace-tab-lock-desc";
+    desc.className = "ace-tab-lock-desc";
+
+    const err = document.createElement("p");
+    err.id = "ace-tab-lock-error";
+    err.className = "ace-tab-lock-error";
+    err.setAttribute("role", "status");
+    err.hidden = true;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ace-tab-lock-btn";
+    btn.id = "ace-tab-takeover-btn";
+    btn.textContent = "Use this tab instead";
+    btn.addEventListener("click", function () {
+      void _takeOverEditorTab();
+    });
+
+    card.appendChild(title);
+    card.appendChild(desc);
+    card.appendChild(err);
+    card.appendChild(btn);
+    dialog.appendChild(card);
+    document.body.appendChild(dialog);
+    _codebookTabDialog = dialog;
+    return dialog;
+  }
+
+  function _setLockError(message) {
+    const err = document.getElementById("ace-tab-lock-error");
+    if (!err) return;
+    if (message) {
+      err.textContent = message;
+      err.hidden = false;
     } else {
-      delete document.body.dataset.aceOtherCodebookTab;
+      err.textContent = "";
+      err.hidden = true;
     }
   }
 
-  function _startCodebookTabPresence() {
-    if (_codebookTabChannel || !document.getElementById("code-sidebar") ||
-        typeof BroadcastChannel !== "function") return;
-    _codebookTabChannel = new BroadcastChannel("ace-codebook-open-tabs");
-    _codebookTabChannel.addEventListener("message", function (event) {
-      const message = event.data;
-      if (!message || typeof message !== "object" ||
-          typeof message.id !== "string" || message.id === _codebookTabId) return;
-      if (message.type === "hello" || message.type === "present") {
-        _codebookTabPeers.add(message.id);
-        _showCodebookTabWarning();
-        if (message.type === "hello" && _codebookTabChannel) {
-          _codebookTabChannel.postMessage({ type: "present", id: _codebookTabId });
+  function _closeCompetingOverlays() {
+    try {
+      document.querySelectorAll("dialog[open]").forEach(function (d) {
+        if (d.id !== "ace-tab-lock-overlay") {
+          try { d.close(); } catch (_) {}
         }
-      } else if (message.type === "bye") {
-        _codebookTabPeers.delete(message.id);
-        _showCodebookTabWarning();
+      });
+    } catch (_) {}
+    try {
+      if (typeof _closeAllPopovers === "function") _closeAllPopovers();
+    } catch (_) {}
+    try {
+      if (typeof _peekHide === "function") _peekHide();
+    } catch (_) {}
+  }
+
+  function _clearTabTimers() {
+    if (_codebookTabClaimTimer) {
+      clearTimeout(_codebookTabClaimTimer);
+      _codebookTabClaimTimer = null;
+    }
+    if (_codebookTabByeTimer) {
+      clearTimeout(_codebookTabByeTimer);
+      _codebookTabByeTimer = null;
+    }
+    if (_codebookTabYieldFallbackTimer) {
+      clearTimeout(_codebookTabYieldFallbackTimer);
+      _codebookTabYieldFallbackTimer = null;
+    }
+  }
+
+  function _setTabLocked(locked, reason) {
+    if (locked) {
+      const nextReason = reason === "displaced" ? "displaced" : "existing";
+      const wasLocked = _tabState === "locked";
+      if (!wasLocked) {
+        _previousActiveElement = document.activeElement;
       }
+      _tabState = "locked";
+      _tabLockReason = nextReason;
+      if (typeof window.aceLockNoteEditing === "function") {
+        window.aceLockNoteEditing(true);
+      }
+      _closeCompetingOverlays();
+      const msg = _TAB_LOCK_MESSAGES[nextReason];
+      const dialog = _ensureTabLockDialog();
+      dialog.querySelector("#ace-tab-lock-title").textContent = msg.title;
+      dialog.querySelector("#ace-tab-lock-desc").textContent = msg.body;
+      _setLockError("");
+      document.body.dataset.aceTabLocked = "1";
+      if (!dialog.open) {
+        try {
+          dialog.showModal();
+        } catch (_) {
+          dialog.setAttribute("open", "");
+        }
+      }
+      const btn = dialog.querySelector("#ace-tab-takeover-btn");
+      if (btn && !dialog.contains(document.activeElement)) {
+        try { btn.focus(); } catch (_) {}
+      }
+      if (wasLocked) {
+        const live = document.getElementById("ace-live-region-assertive");
+        if (live) live.textContent = msg.title + ". " + msg.body;
+      }
+    } else {
+      _tabState = "active";
+      delete document.body.dataset.aceTabLocked;
+      if (typeof window.aceLockNoteEditing === "function") {
+        window.aceLockNoteEditing(false);
+      }
+      if (_codebookTabDialog && _codebookTabDialog.open) {
+        try { _codebookTabDialog.close(); } catch (_) {}
+      }
+      const restore = _previousActiveElement;
+      _previousActiveElement = null;
+      if (restore && restore.isConnected && typeof restore.focus === "function") {
+        try { restore.focus(); } catch (_) {}
+      }
+    }
+  }
+
+  function _resolveTakeoverWaiters() {
+    if (_codebookTabTakeoverTimer) {
+      clearTimeout(_codebookTabTakeoverTimer);
+      _codebookTabTakeoverTimer = null;
+    }
+    const waiters = _codebookTabTakeoverWaiters;
+    _codebookTabTakeoverWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
+  function _extendTakeoverWait(ms) {
+    if (!_codebookTabTakeoverWaiters.length) return;
+    if (_codebookTabTakeoverTimer) clearTimeout(_codebookTabTakeoverTimer);
+    _codebookTabTakeoverTimer = setTimeout(_resolveTakeoverWaiters, ms);
+  }
+
+  async function _postEditorTabLease(path, force) {
+    const body = new URLSearchParams({ tab_id: _codebookTabId });
+    if (force !== undefined) body.set("force", force ? "true" : "false");
+    const resp = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+      keepalive: path.endsWith("/release"),
     });
-    _codebookTabChannel.postMessage({ type: "hello", id: _codebookTabId });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    return resp.json();
+  }
+
+  function _releaseEditorTabBeacon() {
+    const data = new URLSearchParams({ tab_id: _codebookTabId });
+    if (typeof navigator.sendBeacon === "function") {
+      try {
+        if (navigator.sendBeacon("/api/runtime/editor-tab/release", data)) return;
+      } catch (_) {}
+    }
+    void _postEditorTabLease("/api/runtime/editor-tab/release").catch(function () {});
+  }
+
+  function _handoffReloadWithOwnership() {
+    _clearTabTimers();
+    _tabState = "active";
+    _handoffReloading = true;
+    try {
+      sessionStorage.setItem(_TAB_HANDOFF_KEY, _codebookTabId);
+    } catch (_) {}
+    if (_codebookTabChannel) {
+      _codebookActivePeers.clear();
+      _codebookTabChannel.postMessage({ type: "claimed", id: _codebookTabId });
+    }
+    window.location.reload();
+  }
+
+  function _flushNotesBestEffort(timeoutMs) {
+    if (typeof window.aceFlushNoteIfDirty !== "function") return Promise.resolve();
+    return Promise.race([
+      window.aceFlushNoteIfDirty().catch(function () {}),
+      new Promise(function (resolve) { setTimeout(resolve, timeoutMs || 1000); }),
+    ]);
+  }
+
+  async function _takeOverEditorTab() {
+    const btn = document.getElementById("ace-tab-takeover-btn");
+    if (btn) btn.disabled = true;
+    _setLockError("");
+    const myGen = ++_tabClaimGen;
+    try {
+      if (_codebookTabChannel) {
+        await new Promise(function (resolve) {
+          _codebookTabTakeoverWaiters.push(resolve);
+          _codebookTabTakeoverTimer = setTimeout(_resolveTakeoverWaiters, 250);
+          _codebookTabChannel.postMessage({ type: "takeover-request", id: _codebookTabId });
+        });
+      }
+      if (myGen !== _tabClaimGen) return;
+      const result = await _postEditorTabLease("/api/runtime/editor-tab/claim", true);
+      if (myGen !== _tabClaimGen) return;
+      if (result && result.active) {
+        _handoffReloadWithOwnership();
+        return;
+      }
+      _setLockError("Could not switch control to this tab. Please try again.");
+      if (_codebookTabChannel) {
+        _codebookTabChannel.postMessage({
+          type: "takeover-cancelled",
+          id: _codebookTabId,
+          targetId: _codebookTabId,
+        });
+      }
+    } catch (_) {
+      if (myGen === _tabClaimGen) {
+        _setLockError("Could not reach ACE to switch tabs. Please try again.");
+        if (_codebookTabChannel) {
+          _codebookTabChannel.postMessage({
+            type: "takeover-cancelled",
+            id: _codebookTabId,
+            targetId: _codebookTabId,
+          });
+        }
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  window.__aceMarkTabDisplaced = function () {
+    ++_tabClaimGen;
+    _clearTabTimers();
+    _setTabLocked(true, "displaced");
+  };
+
+  function _startInitialClaim() {
+    const myGen = ++_tabClaimGen;
+    void _postEditorTabLease("/api/runtime/editor-tab/claim", false)
+      .then(function (result) {
+        if (myGen !== _tabClaimGen) return;
+        if (result && result.active) {
+          _clearTabTimers();
+          _setTabLocked(false);
+          if (_codebookTabChannel) {
+            _codebookTabChannel.postMessage({ type: "claimed", id: _codebookTabId });
+          }
+          return;
+        }
+        // If a live active peer already replied, lock right away. Otherwise
+        // stay briefly hidden while waiting for hello replies so reloads and
+        // crash recovery reclaim silently with zero lock flash.
+        if (_codebookActivePeers.size > 0) {
+          _setTabLocked(true, "existing");
+          return;
+        }
+        _clearTabTimers();
+        _codebookTabClaimTimer = setTimeout(function () {
+          _codebookTabClaimTimer = null;
+          if (myGen !== _tabClaimGen) return;
+          if (_codebookActivePeers.size > 0) {
+            _setTabLocked(true, "existing");
+            return;
+          }
+          const reclaimGen = ++_tabClaimGen;
+          void _postEditorTabLease("/api/runtime/editor-tab/claim", true)
+            .then(function (reclaimed) {
+              if (reclaimGen !== _tabClaimGen) return;
+              if (reclaimed && reclaimed.active) {
+                _setTabLocked(false);
+                if (_codebookTabChannel) {
+                  _codebookTabChannel.postMessage({ type: "claimed", id: _codebookTabId });
+                }
+              } else {
+                _setTabLocked(true, "existing");
+              }
+            })
+            .catch(function () {
+              if (reclaimGen === _tabClaimGen) _setTabLocked(true, "existing");
+            });
+        }, 140);
+      })
+      .catch(function () {
+        if (myGen === _tabClaimGen && _tabState === "starting") {
+          _setTabLocked(false);
+        }
+      });
+  }
+
+  function _tryNonForceReclaimAfterBye(attempt) {
+    if (_tabState !== "locked" || _codebookActivePeers.size > 0) return;
+    const myGen = ++_tabClaimGen;
+    void _postEditorTabLease("/api/runtime/editor-tab/claim", false)
+      .then(function (result) {
+        if (myGen !== _tabClaimGen || _tabState !== "locked") return;
+        if (result && result.active) {
+          _handoffReloadWithOwnership();
+          return;
+        }
+        if (attempt < 2 && _codebookActivePeers.size === 0) {
+          _codebookTabByeTimer = setTimeout(function () {
+            _codebookTabByeTimer = null;
+            _tryNonForceReclaimAfterBye(attempt + 1);
+          }, 160);
+        }
+      })
+      .catch(function () {});
+  }
+
+  function _startCodebookTabPresence() {
+    if (!document.getElementById("code-sidebar")) return;
+    window.__aceEditorTabId = _codebookTabId;
+
+    if (!_codebookTabChannel && typeof BroadcastChannel === "function") {
+      _codebookTabChannel = new BroadcastChannel("ace-codebook-open-tabs");
+      _codebookTabChannel.addEventListener("message", function (event) {
+        const message = event.data;
+        if (!message || typeof message !== "object" ||
+            typeof message.id !== "string" || message.id === _codebookTabId) return;
+        if (message.type === "takeover-cancelled" && _tabState === "yielding") {
+          if (_codebookTabYieldFallbackTimer) {
+            clearTimeout(_codebookTabYieldFallbackTimer);
+            _codebookTabYieldFallbackTimer = null;
+          }
+          _tabState = "active";
+          if (typeof window.aceLockNoteEditing === "function") {
+            window.aceLockNoteEditing(false);
+          }
+        } else if (message.type === "hello") {
+          if (_tabState === "active" || _tabState === "yielding") {
+            _codebookTabChannel.postMessage({
+              type: "present",
+              id: _codebookTabId,
+              active: true,
+            });
+          }
+        } else if (message.type === "present") {
+          if (message.active) {
+            _codebookActivePeers.add(message.id);
+            ++_tabClaimGen;
+            _clearTabTimers();
+            _setTabLocked(true, _tabLockReason === "displaced" ? "displaced" : "existing");
+          }
+        } else if (message.type === "takeover-request") {
+          if (_tabState !== "active") return;
+          _tabState = "yielding";
+          if (typeof window.aceLockNoteEditing === "function") {
+            window.aceLockNoteEditing(true);
+          }
+          if (_codebookTabChannel) {
+            _codebookTabChannel.postMessage({
+              type: "takeover-flushing",
+              id: _codebookTabId,
+              targetId: message.id,
+            });
+          }
+          if (_codebookTabYieldFallbackTimer) clearTimeout(_codebookTabYieldFallbackTimer);
+          _codebookTabYieldFallbackTimer = setTimeout(function () {
+            _codebookTabYieldFallbackTimer = null;
+            if (_tabState === "yielding") {
+              _tabState = "active";
+              if (typeof window.aceLockNoteEditing === "function") {
+                window.aceLockNoteEditing(false);
+              }
+            }
+          }, 2000);
+          void _flushNotesBestEffort(1000).finally(function () {
+            if (_codebookTabChannel) {
+              _codebookTabChannel.postMessage({
+                type: "takeover-ready",
+                id: _codebookTabId,
+                targetId: message.id,
+              });
+            }
+          });
+        } else if (message.type === "takeover-flushing") {
+          if (message.targetId === _codebookTabId) {
+            _extendTakeoverWait(1200);
+          }
+        } else if (message.type === "takeover-ready") {
+          if (message.targetId === _codebookTabId) {
+            _resolveTakeoverWaiters();
+          }
+        } else if (message.type === "claimed") {
+          _codebookActivePeers.clear();
+          _codebookActivePeers.add(message.id);
+          ++_tabClaimGen;
+          _clearTabTimers();
+          _setTabLocked(true, "displaced");
+        } else if (message.type === "bye") {
+          const wasActive = _codebookActivePeers.delete(message.id);
+          if (wasActive && _tabState === "locked" && _codebookActivePeers.size === 0) {
+            if (_codebookTabByeTimer) clearTimeout(_codebookTabByeTimer);
+            const jitterMs = 80 + Math.floor(Math.random() * 80);
+            _codebookTabByeTimer = setTimeout(function () {
+              _codebookTabByeTimer = null;
+              _tryNonForceReclaimAfterBye(0);
+            }, jitterMs);
+          }
+        }
+      });
+      _codebookTabChannel.postMessage({ type: "hello", id: _codebookTabId });
+    }
+
+    _startInitialClaim();
   }
 
   _startCodebookTabPresence();
-  window.addEventListener("pageshow", _startCodebookTabPresence);
+  window.addEventListener("pageshow", function (evt) {
+    if (!evt.persisted) return;
+    window.location.reload();
+  });
   function _stopCodebookTabPresence() {
-    if (!_codebookTabChannel) return;
-    _codebookTabChannel.postMessage({ type: "bye", id: _codebookTabId });
-    _codebookTabChannel.close();
-    _codebookTabChannel = null;
-    _codebookTabPeers.clear();
-    _showCodebookTabWarning();
+    ++_tabClaimGen;
+    _clearTabTimers();
+    _resolveTakeoverWaiters();
+    const shouldRelease = !_handoffReloading && (_tabState === "active" || _tabState === "yielding");
+    _tabState = "starting";
+    if (shouldRelease) _releaseEditorTabBeacon();
+    if (_codebookTabChannel) {
+      if (!_handoffReloading) {
+        _codebookTabChannel.postMessage({ type: "bye", id: _codebookTabId });
+      }
+      _codebookTabChannel.close();
+      _codebookTabChannel = null;
+    }
+    _codebookActivePeers.clear();
   }
   window.addEventListener("pagehide", _stopCodebookTabPresence);
+
+  window.addEventListener("keydown", function (evt) {
+    if (_tabState !== "locked" && _tabState !== "yielding") return;
+    // Let OS/browser shortcuts (e.g. Cmd/Ctrl+R, Cmd/Ctrl+W, F5) reach the
+    // browser without letting ACE's own shortcut listeners react to them.
+    if (evt.metaKey || evt.ctrlKey || evt.altKey || /^F\d{1,2}$/.test(evt.key)) {
+      evt.stopPropagation();
+      return;
+    }
+    const inDialog = evt.target && evt.target.closest && evt.target.closest("#ace-tab-lock-overlay");
+    if (inDialog && (evt.key === "Enter" || evt.key === " " || evt.key === "Tab")) {
+      evt.stopPropagation();
+      return;
+    }
+    if (evt.key === "Tab") {
+      evt.stopPropagation();
+      return;
+    }
+    evt.stopPropagation();
+    evt.preventDefault();
+  }, true);
+
+  document.addEventListener("htmx:responseError", function (evt) {
+    const xhr = evt.detail?.xhr;
+    if (xhr && xhr.status === 409 && xhr.getResponseHeader("X-Ace-Tab-Displaced") === "1") {
+      window.__aceMarkTabDisplaced();
+    }
+  });
 
   function _denyCodebookEditing() {
     const controller = _getSidebarTreeController();
@@ -1851,6 +2322,10 @@
   document.addEventListener("htmx:beforeSwap", function (e) {
     const xhr = e.detail && e.detail.xhr;
     if (!xhr || xhr.status < 400 || xhr.status >= 500) return;
+    if (xhr.status === 409 && xhr.getResponseHeader("X-Ace-Tab-Displaced") === "1") {
+      if (typeof e.detail.shouldSwap === "boolean") e.detail.shouldSwap = false;
+      return;
+    }
     let msg = "";
     try {
       const body = JSON.parse(xhr.responseText);
@@ -1939,8 +2414,11 @@
     });
   }
   document.addEventListener("htmx:configRequest", function (evt) {
-    if (_countInvalidationGeneration > _countRefreshGeneration &&
-        evt.detail && evt.detail.headers) {
+    if (!evt.detail || !evt.detail.headers) return;
+    if (window.__aceEditorTabId) {
+      evt.detail.headers["X-Ace-Tab-Id"] = window.__aceEditorTabId;
+    }
+    if (_countInvalidationGeneration > _countRefreshGeneration) {
       evt.detail.headers["X-Ace-Counts-Dirty"] = String(_countInvalidationGeneration);
     }
   });
@@ -1951,7 +2429,12 @@
     const verb = String(config.verb || "").toUpperCase();
     if (!["POST", "PUT", "DELETE", "PATCH"].includes(verb)) return;
     const path = new URL(config.path || "", window.location.href).pathname;
-    if (path.startsWith("/api/")) _countChannel.postMessage("changed");
+    if (!path.startsWith("/api/")) return;
+    if (path.startsWith("/api/navigation") ||
+        path.startsWith("/api/code-cues") ||
+        path.startsWith("/api/runtime/") ||
+        path.startsWith("/api/source-note/")) return;
+    _countChannel.postMessage("changed");
   });
 
   // A queued HTMX request can swap a second annotation payload before the

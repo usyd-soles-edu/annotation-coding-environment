@@ -439,6 +439,8 @@ async def project_create(
 
         project_path = str(file_path)
         _clear_project_transient_state(request, project_path)
+        if getattr(request.app.state, "active_editor_tabs", None) is not None:
+            request.app.state.active_editor_tabs.clear_project(project_path)
         request.app.state.project_path = project_path
         if coder_id:
             request.app.state.coder_id = coder_id
@@ -494,6 +496,12 @@ async def project_open(request: Request, path: str = Form(...)):
         conn.close()
 
     _clear_project_import_state(request)
+    previous_project = getattr(request.app.state, "project_path", None)
+    if (
+        previous_project != str(file_path)
+        and getattr(request.app.state, "active_editor_tabs", None) is not None
+    ):
+        request.app.state.active_editor_tabs.clear_project(str(file_path))
     request.app.state.coding_context_cache.close()
     request.app.state.project_path = str(file_path)
     if coder_id:

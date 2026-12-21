@@ -355,11 +355,17 @@ function _noteShowSaveError(sourceId) {
 // Send one PUT. Never throws; resolves true once the server acknowledged.
 async function _notePut(sourceId, text) {
   try {
+    const headers = { "Content-Type": "application/x-www-form-urlencoded" };
+    if (window.__aceEditorTabId) headers["X-Ace-Tab-Id"] = window.__aceEditorTabId;
     const resp = await fetch("/api/source-note/" + encodeURIComponent(sourceId), {
       method: "PUT",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: headers,
       body: "note_text=" + encodeURIComponent(text),
     });
+    if (resp.status === 409 && resp.headers.get("X-Ace-Tab-Displaced") === "1") {
+      if (typeof window.__aceMarkTabDisplaced === "function") window.__aceMarkTabDisplaced();
+      return false;
+    }
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     var ct = resp.headers.get("content-type") || "";
     const data = ct.indexOf("application/json") !== -1
@@ -433,6 +439,11 @@ async function aceFlushNoteIfDirty() {
   }
 }
 window.aceFlushNoteIfDirty = aceFlushNoteIfDirty;
+window.aceLockNoteEditing = function (locked) {
+  const ta = document.getElementById("note-textarea");
+  if (!ta) return;
+  ta.readOnly = !!locked;
+};
 
 document.addEventListener("click", function (e) {
   if (e.target.closest("#note-pill")) {
