@@ -395,7 +395,7 @@ def _folder_import_preview_workspace_fragment(
         )
         confirm_form = (
             '<form class="ace-folder-preview-confirm" data-folder-preview-confirm '
-            'hx-post="/api/import/folder/confirm" hx-target="#step-done" hx-swap="innerHTML">'
+            'hx-post="/api/import/folder/confirm" hx-target="#step-done" hx-swap="innerHTML settle:0ms">'
             '<input type="hidden" name="manifest_token" '
             f'value="{html.escape(manifest_token, quote=True)}">'
             '<input type="hidden" data-folder-preview-token '
@@ -851,7 +851,7 @@ def _build_import_mapping_fragment(
 
     return f"""
     <h1 class="ace-wizard-title" tabindex="-1">Choose source labels and coding text</h1>
-    <form id="import-form" class="ace-import-mapping" hx-post="/api/import/commit" hx-target="#step-done" hx-swap="innerHTML"
+    <form id="import-form" class="ace-import-mapping" hx-post="/api/import/commit" hx-target="#step-done" hx-swap="innerHTML settle:0ms"
           hx-on::after-request="window.handleImportCommit(event)">
       <p class="ace-import-file-meta" data-import-file-name>{safe_filename} · {n_rows:,} rows x {n_cols:,} columns</p>
       <p class="ace-import-file-meta" data-import-column-summary>ID column: {html.escape(str(id_col))} · Text columns: {html.escape(', '.join(text_cols))}</p>
