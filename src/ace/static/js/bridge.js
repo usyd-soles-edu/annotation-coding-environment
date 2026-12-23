@@ -2505,10 +2505,12 @@
       if (sidebarTarget || (sidebarEl && sidebarEl !== _lastSidebarEl)) {
         _lastSidebarEl = sidebarEl;
         _syncSidebarAfterSwap({ gridResize: true });
+        // The text menu lives in the sidebar, which codebook edits replace
+        // out of band while #text-panel is the primary target.
+        _initCodingTextControls();
       } else if (codingTarget) {
         _syncCodeCounts();
       }
-      if (sidebarTarget) _initCodingTextControls();
       _rerenderSourceGridIfPresent();
     }
 
