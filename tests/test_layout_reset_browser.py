@@ -48,13 +48,20 @@ def test_visible_layout_reset_restores_panel_sizes(tmp_path, browser_name):
                         body=response.content,
                     )
 
+                def reload_like_a_person():
+                    # Playwright's own reload skips beforeunload in Firefox and
+                    # sometimes stops the page saving its tab ID on the way out,
+                    # which then looks like a second editing tab.
+                    with page.expect_navigation():
+                        page.evaluate("setTimeout(() => location.reload(), 0)")
+
                 page.route("http://127.0.0.1:8080/**", serve_from_test_client)
                 page.goto("http://127.0.0.1:8080/code")
                 page.evaluate("""() => {
                     localStorage.setItem('ace-sidebar-width', '420');
                     localStorage.setItem('ace-grid-height', '35vh');
                 }""")
-                page.reload()
+                reload_like_a_person()
                 reset = page.get_by_role("button", name="Reset panel sizes")
                 assert reset.is_visible()
                 assert page.locator("#resize-handle").get_attribute("aria-valuenow") == "420"
@@ -71,7 +78,7 @@ def test_visible_layout_reset_restores_panel_sizes(tmp_path, browser_name):
                 assert page.locator(".ace-sidebar-vsplit").get_attribute("aria-valuenow") == "18"
                 assert page.evaluate("localStorage.getItem('ace-sidebar-width')") is None
                 assert page.evaluate("localStorage.getItem('ace-grid-height')") is None
-                page.reload()
+                reload_like_a_person()
                 assert page.locator("#resize-handle").get_attribute("aria-valuenow") == "360"
                 assert page.locator(".ace-sidebar-vsplit").get_attribute("aria-valuenow") == "18"
             finally:
