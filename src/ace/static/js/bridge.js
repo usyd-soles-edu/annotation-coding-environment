@@ -62,6 +62,7 @@
   let _codebookTabChannel = null;
   let _tabState = "starting"; // "starting" | "active" | "yielding" | "locked"
   let _tabClaimGen = 0;
+  let _initialClaimPending = false;
   let _handoffReloading = false;
   let _codebookTabByeTimer = null;
   let _codebookTabYieldFallbackTimer = null;
@@ -372,7 +373,9 @@
 
   function _startInitialClaim() {
     const myGen = ++_tabClaimGen;
+    _initialClaimPending = true;
     void _postEditorTabLease("/api/runtime/editor-tab/claim", false)
+      .finally(function () { _initialClaimPending = false; })
       .then(function (result) {
         if (myGen !== _tabClaimGen) return;
         if (result && result.active) {
@@ -516,7 +519,12 @@
     ++_tabClaimGen;
     _clearTabTimers();
     _resolveTakeoverWaiters();
-    const shouldRelease = !_handoffReloading && (_tabState === "active" || _tabState === "yielding");
+    // The server may already have granted a claim this page never heard back
+    // about. Treat it as owned, or it would lock out the next page. Releasing
+    // a lease held by another tab is a no-op on the server.
+    const shouldRelease = !_handoffReloading &&
+      (_tabState === "active" || _tabState === "yielding" || _initialClaimPending);
+    _initialClaimPending = false;
     _tabState = "starting";
     if (shouldRelease) {
       // Preserve (id, seq) in per-tab sessionStorage so a same-tab reload or
