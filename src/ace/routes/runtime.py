@@ -281,8 +281,7 @@ async def release_editor_tab(
     """Release single-tab editing ownership if held by ``tab_id``."""
     cleaned = tab_id.strip()
     lease = _editor_tab_lease(request)
-    project_path = getattr(request.app.state, "project_path", None)
     released = False
-    if lease is not None and project_path and cleaned:
-        released = lease.release(project_path, cleaned, seq=seq)
+    if lease is not None and cleaned:
+        released = lease.release_tab(cleaned, seq=seq)
     return {"ok": True, "released": released}

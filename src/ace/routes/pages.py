@@ -353,6 +353,12 @@ async def coding_page(
         # before the newly opened project is published.
         _clear_project_import_state(request)
         request.app.state.coding_context_cache.close()
+        # Match /api/project/open: an owner left over from before the switch
+        # must not lock out the page that is opening the project now.
+        lease = getattr(request.app.state, "active_editor_tabs", None)
+        previous_project = getattr(request.app.state, "project_path", None)
+        if lease is not None and previous_project != str(open_path):
+            lease.clear_project(str(open_path))
         request.app.state.project_path = str(open_path)
         if coders:
             request.app.state.coder_id = coders[0]["id"]

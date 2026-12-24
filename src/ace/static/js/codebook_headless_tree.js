@@ -3731,6 +3731,7 @@
         controller.refresh();
         setStatus(mutationStatusText());
         maybeShowChordHint();
+        replayEnterWhileLoading(search);
         window.__aceHeadlessTreePreview = {
           get tree() {
             return tree;
@@ -3759,6 +3760,7 @@
         };
       } catch (error) {
         controller.finishCountReload(generation, false);
+        enterWhileLoading = null;
         setStatus("Unavailable");
         mount.textContent = "Could not load the preview.";
         window.__aceHeadlessTreePreviewError = String(error && error.message || error);
@@ -3809,8 +3811,27 @@
     function headlessSearchIsActive(event) {
       return event.target?.id === "code-search-input" && mountedElement?.isConnected && tree;
     }
+    let enterWhileLoading = null;
+    function replayEnterWhileLoading(search) {
+      const held = enterWhileLoading;
+      enterWhileLoading = null;
+      if (!held || !search || document.activeElement !== search || search.value.trim() !== held.value) return;
+      submitSearch(held.value, held);
+    }
     function handleSearchKeydown(event) {
-      if (!headlessSearchIsActive(event)) return;
+      if (!headlessSearchIsActive(event)) {
+        if (event.key === "Enter" && event.target?.id === "code-search-input" && mountedElement?.isConnected && !tree && event.target.value.trim()) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          enterWhileLoading = {
+            value: event.target.value.trim(),
+            metaKey: event.metaKey,
+            ctrlKey: event.ctrlKey,
+            shiftKey: event.shiftKey
+          };
+        }
+        return;
+      }
       const input = event.target;
       const value = input.value.trim();
       if (event.key === "Escape") {
@@ -3838,11 +3859,14 @@
       if (!value) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (event.metaKey || event.ctrlKey) {
+      submitSearch(value, event);
+    }
+    function submitSearch(value, modifiers) {
+      if (modifiers.metaKey || modifiers.ctrlKey) {
         createCode(value);
         return;
       }
-      if (event.shiftKey) {
+      if (modifiers.shiftKey) {
         createFolder(value);
         return;
       }
