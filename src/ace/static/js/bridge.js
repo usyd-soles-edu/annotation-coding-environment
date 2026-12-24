@@ -325,6 +325,8 @@
     const btn = document.getElementById("ace-tab-takeover-btn");
     if (btn) btn.disabled = true;
     _setLockError("");
+    // A pending automatic retry must not cancel this explicit takeover.
+    _clearTabTimers();
     const myGen = ++_tabClaimGen;
     try {
       if (_codebookTabChannel) {
@@ -390,6 +392,9 @@
         // that owner may live in another browser/profile (no BroadcastChannel)
         // or a throttled background tab. Wait for explicit takeover or release.
         _setTabLocked(true, "existing");
+        // After a quick reload the owner can be this tab's previous page, whose
+        // release has not arrived yet. Retry briefly, still without forcing.
+        _scheduleNonForceReclaim(160);
       })
       .catch(function () {
         if (myGen === _tabClaimGen && _tabState === "starting") {
@@ -416,6 +421,14 @@
         }
       })
       .catch(function () {});
+  }
+
+  function _scheduleNonForceReclaim(delayMs) {
+    if (_codebookTabByeTimer) clearTimeout(_codebookTabByeTimer);
+    _codebookTabByeTimer = setTimeout(function () {
+      _codebookTabByeTimer = null;
+      _tryNonForceReclaimAfterBye(0);
+    }, delayMs);
   }
 
   function _startCodebookTabPresence() {
@@ -500,12 +513,7 @@
         } else if (message.type === "bye") {
           const wasActive = _codebookActivePeers.delete(message.id);
           if (wasActive && _tabState === "locked" && _codebookActivePeers.size === 0) {
-            if (_codebookTabByeTimer) clearTimeout(_codebookTabByeTimer);
-            const jitterMs = 80 + Math.floor(Math.random() * 80);
-            _codebookTabByeTimer = setTimeout(function () {
-              _codebookTabByeTimer = null;
-              _tryNonForceReclaimAfterBye(0);
-            }, jitterMs);
+            _scheduleNonForceReclaim(80 + Math.floor(Math.random() * 80));
           }
         }
       });
