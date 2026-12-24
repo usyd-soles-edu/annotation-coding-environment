@@ -755,6 +755,15 @@
   window.aceFocusAppliedEntry = _focusAppliedEntry;
   window.aceToggleAppliedCollapsed = _toggleAppliedCollapsedShortcut;
 
+  // The page stays clickable while an action is being saved, so the second
+  // half of a double-click must not apply or remove the same code again.
+  document.addEventListener("click", function (e) {
+    if (e.detail < 2 || !document.body.classList.contains("htmx-request")) return;
+    if (!e.target.closest?.(".ace-applied-annotation-remove, .ace-ht-chip")) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+
   // Nav: flag toggle button (delegated — survives OOB swaps)
   let _pendingFlagAnnounce = false;
   document.addEventListener("click", function (e) {
