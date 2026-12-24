@@ -1,6 +1,6 @@
 """Leaving a page before its editing claim is answered must not lock the tab out."""
 
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,12 +13,18 @@ from ace.models.source import add_source
 
 BASE = "http://127.0.0.1:18143"
 CLAIM = "/api/runtime/editor-tab/claim"
+RELEASE = "/api/runtime/editor-tab/release"
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("browser_name", ["chromium", "firefox", "webkit"])
-@pytest.mark.parametrize("destination", ["reload", "review"])
+@pytest.mark.parametrize("destination", ["reload", "review", "reload-handoff-late"])
 def test_leaving_before_claim_is_answered_keeps_editing(tmp_path, browser_name, destination):
+    """The old page may still be unloading when the new page starts (Firefox).
+
+    The new page then misses the saved tab ID and is refused until the old
+    page's release arrives. "reload-handoff-late" forces that order.
+    """
     sync_api = pytest.importorskip("playwright.sync_api")
     project = tmp_path / "quick.ace"
     conn = create_project(str(project), "Quick navigation")
@@ -35,8 +41,20 @@ def test_leaving_before_claim_is_answered_keeps_editing(tmp_path, browser_name, 
             browser = getattr(playwright, browser_name).launch()
             try:
                 context = browser.new_context()
+                if destination == "reload-handoff-late":
+                    context.add_init_script("""
+                        let closing = false;
+                        addEventListener('pagehide', () => { closing = true; }, true);
+                        const setItem = Storage.prototype.setItem;
+                        Storage.prototype.setItem = function (key, value) {
+                            if (closing && key === 'ace-tab-handoff') return;
+                            return setItem.call(this, key, value);
+                        };
+                        navigator.sendBeacon = () => true;
+                    """)
                 page = context.new_page()
                 claims = []
+                tab_ids = []
 
                 def serve(route):
                     request = route.request
@@ -51,8 +69,13 @@ def test_leaving_before_claim_is_answered_keeps_editing(tmp_path, browser_name, 
                     )
                     if url.path == CLAIM:
                         claims.append(response.json()["active"])
+                        tab_ids.append(parse_qs(request.post_data)["tab_id"][0])
                         if len(claims) == 1:
                             return  # Granted by the server, but the page never hears back.
+                        if claims == [True, False]:
+                            # The old page's release lands just after the refusal.
+                            # Sent here as Playwright does not route Firefox's beacon.
+                            client.post(RELEASE, data={"tab_id": tab_ids[0], "seq": "0"})
                     route.fulfill(
                         status=response.status_code,
                         headers=dict(response.headers),
@@ -67,11 +90,22 @@ def test_leaving_before_claim_is_answered_keeps_editing(tmp_path, browser_name, 
                 assert claims == [True]
 
                 with page.expect_response("**" + CLAIM):
-                    if destination == "reload":
-                        page.reload()
-                    else:
+                    if destination == "review":
                         page.goto(f"{BASE}/code/{code_id}/view")
-                assert claims == [True, True]
+                    else:
+                        page.reload()
+                if destination == "reload-handoff-late":
+                    assert claims[:2] == [True, False]
+                elif browser_name != "firefox":
+                    assert claims[:2] == [True, True]
+                for _ in range(500):
+                    if claims[-1]:
+                        break
+                    page.wait_for_timeout(10)
+                assert claims[-1] is True
+                page.wait_for_function(
+                    "window.__aceEditorTabId && !document.body.dataset.aceTabLocked"
+                )
                 page.wait_for_timeout(100)
                 assert page.locator("#ace-tab-lock-overlay[open]").count() == 0
 
