@@ -1976,7 +1976,8 @@ dialog::backdrop {
 
 /* ---- HTMX loading ---- */
 
-.htmx-request {
+/* Coding actions are sent from <body>; never fade or block the whole page. */
+.htmx-request:not(body) {
   opacity: 0.6;
   pointer-events: none;
   transition: opacity var(--ace-transition);
