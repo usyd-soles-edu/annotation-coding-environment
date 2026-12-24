@@ -56,6 +56,22 @@ class ActiveEditorTabLease:
             del self._owners[project_path]
             return True
 
+    def release_tab(self, tab_id: str, *, seq: int | None = None) -> bool:
+        """Release every project ``tab_id`` holds at ``<= seq``.
+
+        An unload beacon can arrive after the open project has changed, so it
+        must not depend on which project is current. ``seq`` rises with each
+        same-tab page, which protects a lease claimed by a newer page.
+        """
+        with self._lock:
+            stale = [
+                path for path, entry in self._owners.items()
+                if entry.tab_id == tab_id and (seq is None or seq >= entry.seq)
+            ]
+            for path in stale:
+                del self._owners[path]
+            return bool(stale)
+
     def clear_project(self, project_path: str) -> None:
         """Clear any active tab lease for ``project_path``."""
         with self._lock:
