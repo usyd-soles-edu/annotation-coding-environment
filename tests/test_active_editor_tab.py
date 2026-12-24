@@ -144,3 +144,50 @@ def test_displaced_tab_writes_and_navigation_are_rejected(tmp_path):
         other_open = client.post("/api/project/open", data={"path": str(other_project)})
         assert other_open.status_code == 200
         assert app.state.active_editor_tabs.current_owner(str(other_project)) is None
+
+
+def test_late_release_after_project_switch_frees_the_old_project(tmp_path):
+    project = tmp_path / "first.ace"
+    other = tmp_path / "second.ace"
+    create_project(str(project), "First").close()
+    create_project(str(other), "Second").close()
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+        lease = app.state.active_editor_tabs
+        app.state.project_path = str(project)
+        client.post("/api/runtime/editor-tab/claim", data={"tab_id": "tab-a", "seq": 0})
+
+        # The same tab moves to another project before its release arrives.
+        app.state.project_path = str(other)
+        client.post("/api/runtime/editor-tab/claim", data={"tab_id": "tab-a", "seq": 1})
+        late = client.post("/api/runtime/editor-tab/release", data={"tab_id": "tab-a", "seq": 0})
+
+        assert late.json() == {"ok": True, "released": True}
+        assert lease.current_owner(str(project)) is None
+        # The newer page's lease must survive the older page's release.
+        assert lease.current_owner(str(other)) == "tab-a"
+
+
+def test_opening_project_by_link_clears_only_a_switched_projects_lease(tmp_path):
+    paths = []
+    for name in ("first", "second"):
+        path = tmp_path / f"{name}.ace"
+        conn = create_project(str(path), name)
+        add_source(conn, "S1", "Hello world.", "row")
+        conn.close()
+        paths.append(str(path))
+    first, second = paths
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+        lease = app.state.active_editor_tabs
+        assert client.get("/code", params={"open": first}).status_code == 200
+        lease.claim(first, "tab-a")
+
+        # Reopening the current project keeps the active tab in charge.
+        assert client.get("/code", params={"open": first}).status_code == 200
+        assert lease.current_owner(first) == "tab-a"
+
+        # Leaving and returning must not find the old owner still there.
+        assert client.get("/code", params={"open": second}).status_code == 200
+        assert client.get("/code", params={"open": first}).status_code == 200
+        assert lease.current_owner(first) is None

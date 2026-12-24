@@ -419,7 +419,12 @@
   }
 
   function _startCodebookTabPresence() {
-    if (!document.getElementById("code-sidebar")) return;
+    if (!document.getElementById("code-sidebar")) {
+      // This page does not edit, and it has used up the saved tab ID. Repeat
+      // the release in case the previous page's unload beacon was lost.
+      if (_handoff) _releaseEditorTabBeacon();
+      return;
+    }
     window.__aceEditorTabId = _codebookTabId;
 
     if (!_codebookTabChannel && typeof BroadcastChannel === "function") {
