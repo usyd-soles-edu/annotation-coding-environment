@@ -124,6 +124,7 @@ def test_import_dialog_maps_colour_column(tmp_path, engine, import_case):
                     "all_skipped": "No new codes imported",
                     "partial": "Imported 1 of 2 selected codes",
                 }[import_case]
-                assert expected in page.locator("#ace-notification-receipt").inner_text()
+                # The message is updated shortly after the response arrives.
+                sync_api.expect(page.locator("#ace-notification-receipt")).to_contain_text(expected)
             finally:
                 browser.close()
