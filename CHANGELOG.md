@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.9.1
+
+### Fixed
+
+- **Prevent conflicting edits across tabs.** ACE now keeps only one active coding or review tab per project at a time, so edits in two open tabs can no longer overwrite each other.
+- **No more fading while saving.** The page stays clear and clickable while ACE saves your coding, instead of dimming and ignoring clicks after every action.
+- **Text size and width controls.** The **Aa** menu keeps working after you edit the codebook.
+- **Creating codes while the codebook loads.** Pressing Enter in the codebook search box before loading finishes now creates the code instead of being ignored.
+- **Remove last import.** The button now works as soon as it appears.
+
 ## 1.9.0
 
 ### Added
