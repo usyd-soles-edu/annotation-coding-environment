@@ -75,6 +75,30 @@ def test_open_project_picker_failure_and_cancel(engine):
                 assert message.text_content() == ""
                 assert page.url == base + "/"
 
+                page.unroute(picker)
+                page.route(picker, lambda route: route.fulfill(json={"path": "/tmp/test.ace"}))
+                pending = []
+                page.route("**/api/project/open", lambda route: pending.append(route))
+                with page.expect_request("**/api/project/open"):
+                    page.locator("#open-existing-btn").click()
+                assert page.locator("#open-existing-btn").is_disabled()
+                pending[0].fulfill(status=200, body="")
+                page.wait_for_function("!document.querySelector('#open-existing-btn').disabled")
+
+                for end_event in ("blur", "dragend", "dragleave"):
+                    page.evaluate("""() => {
+                        const dt = new DataTransfer();
+                        dt.items.add(new File(["test"], "example.ace"));
+                        const enter = () => window.dispatchEvent(new DragEvent(
+                            "dragenter", {dataTransfer: dt, clientX: 40, clientY: 40}
+                        ));
+                        enter();
+                        enter();
+                    }""")
+                    assert page.locator("#ace-drop-overlay").is_visible()
+                    page.evaluate("end => window.dispatchEvent(new DragEvent(end))", end_event)
+                    assert page.locator("#ace-drop-overlay").is_hidden()
+
                 def dispatch_drop(name, header_bytes):
                     page.evaluate(
                         """([name, bytes]) => {
@@ -107,6 +131,9 @@ def test_open_project_picker_failure_and_cancel(engine):
                 page.evaluate(
                     "() => window.ACE_RECENTS.add('/Users/test/study.ace')"
                 )
+                page.locator("#resume-project-link").focus()
+                page.evaluate("window.dispatchEvent(new Event('ace:recents-changed'))")
+                assert page.evaluate("document.activeElement.id") == "resume-project-link"
                 dispatch_drop("study.ace", ace_header)
                 page.locator("#ace-drop-dialog[open]").wait_for()
                 assert page.locator("#ace-drop-confirm-btn").is_visible()

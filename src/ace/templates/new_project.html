@@ -65,6 +65,7 @@ window.addEventListener("keydown", function(event) {
 
   var selectedFolder = "";
   var pendingOverwrite = false;
+  var redirecting = false;
   var pendingRecentPath = "";
   var pendingDialogOpener = null;
 
@@ -109,7 +110,7 @@ window.addEventListener("keydown", function(event) {
     folderInput.value = selectedFolder;
     folderLabel.textContent = selectedFolder || "No folder chosen";
     pathPreview.textContent = path ? "Project file: " + path : "";
-    createBtn.disabled = !(projectName() && selectedFolder && !nameError);
+    createBtn.disabled = redirecting || !(projectName() && selectedFolder && !nameError);
     if (nameError) {
       setMessage(nameError, "err");
     } else if (message.textContent === 'Use a project name without / \\ : * ? " < > | or control characters.') {
@@ -218,7 +219,7 @@ window.addEventListener("keydown", function(event) {
   form.addEventListener("submit", function(e) {
     e.preventDefault();
     var path = projectPath();
-    if (!path) return;
+    if (!path || redirecting) return;
     var active = document.activeElement;
     pendingDialogOpener = active && active !== document.body ? active : e.submitter || createBtn;
     setMessage("Creating project...", "");
@@ -229,8 +230,7 @@ window.addEventListener("keydown", function(event) {
       target: "#modal-container",
       swap: "innerHTML"
     })).finally(function() {
-      createBtn.disabled = false;
-      updateFormState();
+      if (!redirecting) updateFormState();
     });
   });
 
@@ -281,15 +281,22 @@ window.addEventListener("keydown", function(event) {
       pendingRecentPath = "";
       return;
     }
-    if (is2xx && redirected && pendingRecentPath) {
-      addRecent(pendingRecentPath);
-    }
-    if (redirected || body.indexOf("project-overwrite-dialog") === -1) {
-      pendingRecentPath = "";
+    if (is2xx && redirected) {
+      redirecting = true;
+      if (pendingRecentPath) addRecent(pendingRecentPath);
+    } else {
       setMessage("", "");
     }
+    pendingRecentPath = "";
   });
 
+  window.addEventListener("pageshow", function(event) {
+    if (!event.persisted) return;
+    redirecting = false;
+    pendingOverwrite = false;
+    setMessage("", "");
+    updateFormState();
+  });
   nameInput.focus({ preventScroll: true });
   updateFormState();
   var ambient = document.getElementById("ace-statusbar-ambient");

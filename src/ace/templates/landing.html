@@ -100,6 +100,7 @@
   var pendingRecentPath = "";
   var pendingRecentFromResume = false;
   var pendingCreate = null;
+  var redirecting = false;
 
   var newProjectLink = document.getElementById("new-project-link");
   var newProjectLabel = newProjectLink.querySelector(".ace-home-action-label");
@@ -170,7 +171,7 @@
     pendingRecentPath = path;
     pendingRecentFromResume = false;
     pendingCreate = { name: name, path: path };
-    htmx.ajax("POST", "/api/project/create", {
+    return htmx.ajax("POST", "/api/project/create", {
       values: { name: name, path: path, overwrite: overwrite ? "true" : "false" },
       target: "#modal-container",
       swap: "innerHTML"
@@ -200,12 +201,14 @@
         if (!selection.path) return;
         var fileName = basename(selection.path);
         var name = fileName.replace(/\.ace$/i, "").trim() || "Untitled";
-        submitProjectCreate(name, selection.path, selection.confirmedOverwrite);
+        return Promise.resolve(submitProjectCreate(name, selection.path, selection.confirmedOverwrite))
+          .catch(function() { setMessage("Could not create the project. Try again.", "err"); });
       })
       .catch(function() {
         setMessage("Could not open the save dialog. Try again.", "err");
       })
       .finally(function() {
+        if (redirecting) return;
         newProjectLink.removeAttribute("aria-busy");
         newProjectLabel.textContent = "New project";
       });
@@ -220,12 +223,15 @@
     openExistingLabel.textContent = "Opening...";
     pickAceFilePath()
       .then(function(path) {
-        if (path) openProject(path);
+        if (!path) return;
+        return Promise.resolve(openProject(path))
+          .catch(function() { setMessage("Could not open the project. Try again.", "err"); });
       })
       .catch(function() {
         setMessage("Could not open the file picker. Try again.", "err");
       })
       .finally(function() {
+        if (redirecting) return;
         openExistingBtn.disabled = false;
         openExistingBtn.removeAttribute("aria-busy");
         openExistingLabel.textContent = "Open project";
@@ -236,7 +242,7 @@
     options = options || {};
     pendingRecentPath = path;
     pendingRecentFromResume = options.fromResume === true;
-    htmx.ajax("POST", "/api/project/open", {
+    return htmx.ajax("POST", "/api/project/open", {
       values: { path: path },
       target: "#modal-container",
       swap: "innerHTML"
@@ -273,11 +279,14 @@
     var list = getRecent();
     var el = document.getElementById("resume-link");
     if (!list.length) {
+      delete el.dataset.resumePath;
       el.hidden = true;
       el.innerHTML = "";
       return;
     }
     var path = list[0].path;
+    if (el.dataset.resumePath === path) return;
+    el.dataset.resumePath = path;
     var parts = path.split(/[\\/]/);
     var filename = parts.pop() || path;
     el.innerHTML =
@@ -365,6 +374,7 @@
       return;
     }
     if (is2xx && redirected && pendingRecentPath) {
+      redirecting = true;
       addRecent(pendingRecentPath);
     }
     if (redirected) {
@@ -396,7 +406,7 @@
   }
 
   function setDropOverlayVisible(visible) {
-    if (!dropOverlay) return;
+    if (!dropOverlay || dropOverlay.hidden === !visible) return;
     dropOverlay.hidden = !visible;
     dropOverlay.setAttribute("aria-hidden", visible ? "false" : "true");
   }
@@ -479,7 +489,19 @@
     setDropOverlayVisible(true);
   });
 
+  function resetFileDrag() {
+    dragDepth = 0;
+    setDropOverlayVisible(false);
+  }
+
+  window.addEventListener("dragend", resetFileDrag);
+  window.addEventListener("blur", resetFileDrag);
   window.addEventListener("dragleave", function(event) {
+    if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0 ||
+        event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) {
+      resetFileDrag();
+      return;
+    }
     if (!isFileDrag(event)) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) setDropOverlayVisible(false);
@@ -488,8 +510,7 @@
   window.addEventListener("drop", function(event) {
     if (!isFileDrag(event)) return;
     event.preventDefault();
-    dragDepth = 0;
-    setDropOverlayVisible(false);
+    resetFileDrag();
     setMessage("", "");
 
     var files = event.dataTransfer && event.dataTransfer.files;
@@ -517,7 +538,17 @@
   });
 
   // --- Init ---
+  window.addEventListener("pageshow", function(event) {
+    if (!event.persisted) return;
+    redirecting = false;
+    newProjectLink.removeAttribute("aria-busy");
+    newProjectLabel.textContent = "New project";
+    openExistingBtn.disabled = false;
+    openExistingBtn.removeAttribute("aria-busy");
+    openExistingLabel.textContent = "Open project";
+  });
   window.addEventListener("ace:recents-changed", renderResume);
+  renderResume();
   Promise.resolve(window.ACE_RECENTS && window.ACE_RECENTS.ready).then(renderResume);
   var ambient = document.getElementById("ace-statusbar-ambient");
   if (ambient) {
