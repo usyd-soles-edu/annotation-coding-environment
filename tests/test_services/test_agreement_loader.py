@@ -13,7 +13,8 @@ from ace.models.source import add_source
 from ace.models.codebook import add_code
 from ace.models.annotation import add_annotation
 from ace.models.project import add_coder
-from ace.services.agreement_loader import AgreementLoader, _read_only_uri
+from ace.db.uri import existing_database_uri
+from ace.services.agreement_loader import AgreementLoader
 
 
 def _make_coder_file(path: Path, coder_name: str, text: str, code_name: str, spans: list[tuple[int, int]]) -> Path:
@@ -130,7 +131,7 @@ def test_windows_read_only_uri_has_no_network_authority(windows_path, expected):
     path = Mock(spec=Path)
     path.resolve.return_value = PureWindowsPath(windows_path)
 
-    assert _read_only_uri(path) == expected
+    assert existing_database_uri(path, readonly=True) == expected
 
 
 def test_warn_wal_file(tmp_path):

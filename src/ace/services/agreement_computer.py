@@ -53,7 +53,7 @@ def _build_sparse_counts(
     for src_i, source in enumerate(dataset.sources, start=1):
         if progress_callback:
             progress_callback(src_i, f"Computing agreement · {src_i} of {n_sources} sources")
-        text_len = len(source.content_text)
+        text_len = source.content_length if source.content_length is not None else len(source.content_text)
         if text_len == 0:
             continue
 

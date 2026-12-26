@@ -38,13 +38,16 @@ async def agreement_preview(
     request: Request,
     paths: str | None = Form(default=None),
 ):
-    _clear_agreement_cache(request.app.state)
+    generation = _clear_agreement_cache(request.app.state)
 
     path_list, error = _parse_agreement_paths(paths)
     if error:
         return HTMLResponse(_agreement_error(error), status_code=200)
 
     preview = await asyncio.to_thread(_run_agreement_preview, path_list)
+    if not _agreement_is_current(request.app.state, generation):
+        return Response(status_code=204)
+    request.app.state.agreement_fingerprints = preview.pop("fingerprints", None)
     html_out = _render_agreement_preview(preview, request.app.state.templates.env)
     return HTMLResponse(html_out, status_code=200)
 
@@ -60,6 +63,7 @@ async def agreement_compute(
     so the event loop stays responsive. Progress is published to
     ``app.state.agreement_progress`` and read via ``GET /api/agreement/progress``.
     """
+    fingerprints = getattr(request.app.state, "agreement_fingerprints", None)
     generation = _clear_agreement_cache(request.app.state)
 
     path_list, error = _parse_agreement_paths(paths)
@@ -74,6 +78,7 @@ async def agreement_compute(
         request.app.state,
         request.app.state.templates.env,
         generation,
+        fingerprints,
     )
     if html_out is _AGREEMENT_STALE or not _agreement_is_current(request.app.state, generation):
         return Response(status_code=204)

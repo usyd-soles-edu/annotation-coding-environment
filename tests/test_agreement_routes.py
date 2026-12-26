@@ -364,6 +364,7 @@ def test_completed_inputs_are_collectable_and_exports_unchanged(client_with_agre
     assert client.post("/api/agreement/compute", data={"paths": json.dumps(paths)}).status_code == 200
     gc.collect()
     assert len(references) == 2 and all(ref() is None for ref in references)
+    assert not any(source.content_text for source in client.app.state.agreement_dataset.sources)
     loader = client.app.state.agreement_loader
     assert loader.file_count == 2
     assert [f["filename"] for f in loader._files] == [Path(p).name for p in paths]
@@ -1007,6 +1008,39 @@ def agreement_browser(client_with_agreement_files, request):
 
 
 @pytest.mark.slow
+def test_agreement_can_retry_a_superseded_preview(
+    agreement_browser, client_with_agreement_files, monkeypatch,
+):
+    from ace.routes import api_agreement
+
+    page = agreement_browser
+    client, _ = client_with_agreement_files
+    preview = api_agreement._run_agreement_preview
+
+    def superseded(paths):
+        result = preview(paths)
+        # A different window starts a comparison before this preview returns.
+        assert client.post("/api/agreement/clear").status_code == 204
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api_agreement, "_run_agreement_preview", superseded)
+        with page.expect_response("**/api/agreement/preview") as response:
+            page.locator("[data-agreement-pick-start]").click()
+        assert response.value.status == 204
+        page.wait_for_function(
+            "document.querySelector('#agreement-results').dataset.agreementPreviewPending === 'false'"
+        )
+        assert page.locator("#ace-agreement-title").is_visible()
+        assert "out of date" in page.locator(".ace-agreement-error").inner_text()
+        assert client.app.state.agreement_fingerprints is None
+
+    page.get_by_role("button", name="Choose files again").click()
+    page.locator("[data-agreement-compute]").wait_for()
+    assert page.locator("[data-agreement-compute]").is_enabled()
+
+
+@pytest.mark.slow
 def test_agreement_failed_comparison_stops_polling_and_restores_review(agreement_browser):
     page = agreement_browser
     picks, polls = [], []
@@ -1032,3 +1066,50 @@ def test_agreement_failed_comparison_stops_polling_and_restores_review(agreement
     page.evaluate("history.back()")
     compute.wait_for()
     assert compute.is_enabled()
+
+
+@pytest.mark.parametrize("change", ["none", "edit", "replace", "rollback", "legacy", "missing-trigger"])
+def test_preview_reuses_only_unchanged_sources(client_with_agreement_files, monkeypatch, change):
+    from ace.services.agreement_loader import AgreementLoader
+
+    client, paths = client_with_agreement_files
+    reads = []
+    original = AgreementLoader._read_sources
+
+    def track(self, conn):
+        reads.append(self._preview)
+        return original(self, conn)
+
+    monkeypatch.setattr(AgreementLoader, "_read_sources", track)
+    data = {"paths": json.dumps(paths)}
+    if change == "legacy":
+        with sqlite3.connect(paths[0]) as conn:
+            conn.execute("DROP TABLE ace_cache_revision")
+        conn.close()
+    assert client.post("/api/agreement/preview", data=data).status_code == 200
+    assert reads == [True, True]
+    if change in {"edit", "rollback"}:
+        conn = sqlite3.connect(paths[0])
+        conn.execute("UPDATE source_content SET content_text=content_text || '!'")
+        if change == "edit":
+            conn.commit()
+        else:
+            conn.rollback()
+        conn.close()
+    elif change == "missing-trigger":
+        with sqlite3.connect(paths[0]) as conn:
+            conn.execute("DROP TRIGGER ace_track_source_content_update")
+            conn.execute("UPDATE source_content SET content_text=content_text || '!'")
+        conn.close()
+    elif change == "replace":
+        replacement = Path(paths[0]).with_suffix(".copy")
+        shutil.copyfile(paths[0], replacement)
+        replacement.replace(paths[0])
+    result = client.post("/api/agreement/compute", data=data)
+    assert result.status_code == 200
+    assert reads == [True, True] + ([False] if change in {"edit", "replace", "legacy", "missing-trigger"} else [])
+    assert client.app.state.agreement_fingerprints is None
+    if change in {"edit", "missing-trigger"}:
+        assert client.app.state.agreement_result is None
+    else:
+        assert client.app.state.agreement_result is not None

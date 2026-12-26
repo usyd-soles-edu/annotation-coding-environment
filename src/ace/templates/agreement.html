@@ -133,7 +133,7 @@
       '<div class="ace-agreement-error">' +
       '<p id="ace-agreement-error-message"></p>' +
       '<div class="ace-agreement-empty-actions">' +
-      '<button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()"><span>Choose different files</span><span class="ace-agreement-empty-shortcut">F</span></button>' +
+      '<button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()"><span>Choose files again</span><span class="ace-agreement-empty-shortcut">F</span></button>' +
       '</div>' +
       '</div>';
     document.getElementById("ace-agreement-error-message").textContent = message;
@@ -397,6 +397,9 @@
       body: body.toString()
     })
       .then(function (r) {
+        if (r.status === 204) {
+          throw new Error("This preview is out of date. Choose the files again.");
+        }
         if (!r.ok) { return _agreementResponseError(r, "Preview failed"); }
         return r.text();
       })
@@ -410,6 +413,10 @@
         } else {
           _focusAgreementTitle();
         }
+      })
+      .catch(function (error) {
+        // A later selection or history navigation owns the panel now.
+        if (seq === _agreementPreviewSeq) _showGenericAgreementError(error);
       });
   }
 
