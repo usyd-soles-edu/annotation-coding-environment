@@ -129,6 +129,9 @@ def test_gutter_shows_dots_for_each_coded_sentence(tmp_path, engine):
     overlap_start = text.index("Overlap")
     add_annotation(conn, source_id, coder_id, code_a, overlap_start, len(text), text[overlap_start:])
     add_annotation(conn, source_id, coder_id, code_b, overlap_start, len(text), text[overlap_start:])
+    for name in ("Cost", "Risk"):
+        extra = add_code(conn, name, "#008855")
+        add_annotation(conn, source_id, coder_id, extra, overlap_start, len(text), text[overlap_start:])
     conn.close()
 
     app = create_app()
@@ -160,7 +163,12 @@ def test_gutter_shows_dots_for_each_coded_sentence(tmp_path, engine):
                 assert "Heat" in clusters[0]["title"]
                 assert "Policy" in clusters[0]["title"]
                 # Wrapped multi-coded sentence renders once beside its first line.
-                assert clusters[1]["count"] == 2
+                assert clusters[1]["count"] == 3
+                assert page.locator(".ace-overlap-dots").nth(1).evaluate("""group =>
+                    [...group.querySelectorAll('.ace-overlap-dot')].every(dot => {
+                        const r = dot.getBoundingClientRect();
+                        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === dot;
+                    })""")
                 assert "Heat" in clusters[1]["title"]
                 assert "Policy" in clusters[1]["title"]
 

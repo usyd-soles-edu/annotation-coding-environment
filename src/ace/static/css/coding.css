@@ -1104,7 +1104,7 @@ body[data-chord-buffer] .ace-ht-chip--chord:not(.ace-chord-match) {
   max-width: var(--ace-coding-text-width);
   margin-left: auto;
   margin-right: auto;
-  padding: var(--ace-space-6) var(--ace-space-8) var(--ace-space-6) 44px;
+  padding: var(--ace-space-6) var(--ace-space-8) var(--ace-space-6) 60px;
   outline: none;
   line-height: 2;
   font-size: var(--ace-font-size-base);
