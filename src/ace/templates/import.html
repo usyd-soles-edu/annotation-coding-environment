@@ -65,6 +65,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/import_mapping.js?v={{ (asset_versions|default({})).get('js/import_mapping.js', '') }}"></script>
 <script>
   var importPreviewSequence = 0;
 (function() {

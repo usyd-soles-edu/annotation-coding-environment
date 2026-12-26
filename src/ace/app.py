@@ -1,6 +1,7 @@
 """FastAPI application factory for ACE."""
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -17,6 +18,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2_fragments.fastapi import Jinja2Blocks
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 if TYPE_CHECKING:
@@ -471,6 +473,26 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # ---------------------------------------------------------------------------
 
 
+class _VersionedAssets(StaticFiles):
+    """Cache only URLs carrying the current file's content fingerprint."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory=str(directory))
+        self.versions = {
+            file.relative_to(directory).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()[:16]
+            for folder in ("css", "js")
+            for file in (directory / folder).iterdir()
+            if file.suffix in {".css", ".js"}
+        }
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        version = self.versions.get(Path(path).as_posix())
+        if version and scope.get("query_string") == f"v={version}".encode():
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return response
+
+
 def create_app() -> FastAPI:
     app = FastAPI(lifespan=_lifespan)
 
@@ -490,10 +512,12 @@ def create_app() -> FastAPI:
     app.add_middleware(_CSRFMiddleware)
 
     # Static files
-    app.mount("/static", StaticFiles(directory=str(_PKG_DIR / "static")), name="static")
+    assets = _VersionedAssets(_PKG_DIR / "static")
+    app.mount("/static", GZipMiddleware(assets, minimum_size=1024, compresslevel=3), name="static")
 
     # Templates
     app.state.templates = Jinja2Blocks(directory=str(_PKG_DIR / "templates"))
+    app.state.templates.env.globals["asset_versions"] = assets.versions
 
     # Routes
     from ace.routes.api import router as api_router

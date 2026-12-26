@@ -3,7 +3,7 @@
 {% block title %}Agreement — ACE{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/agreement.css">
+<link rel="stylesheet" href="/static/css/agreement.css?v={{ (asset_versions|default({})).get('css/agreement.css', '') }}">
 {% endblock %}
 
 {% block content %}

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% set coding_workspace = true %}
 
 {% block body_attributes %} hx-sync="this:queue all" hx-disinherit="hx-sync"{% endblock %}
 
@@ -20,8 +21,8 @@
     }
   } catch (_) {}
 </script>
-<link rel="stylesheet" href="/static/css/coding.css">
-<link rel="stylesheet" href="/static/css/code_view.css">
+<link rel="stylesheet" href="/static/css/coding.css?v={{ (asset_versions|default({})).get('css/coding.css', '') }}">
+<link rel="stylesheet" href="/static/css/code_view.css?v={{ (asset_versions|default({})).get('css/code_view.css', '') }}">
 <style id="code-colour">
   :root {
     --code-colour: {{ code_view_data.code.colour }};
@@ -158,6 +159,6 @@
 
 {% block scripts %}
 <script>window.__aceColourPalette = {{ colour_palette | tojson }};</script>
-<script src="/static/js/codebook_headless_tree.js"></script>
-<script src="/static/js/code_view.js"></script>
+<script src="/static/js/codebook_headless_tree.js?v={{ (asset_versions|default({})).get('js/codebook_headless_tree.js', '') }}"></script>
+<script src="/static/js/code_view.js?v={{ (asset_versions|default({})).get('js/code_view.js', '') }}"></script>
 {% endblock %}

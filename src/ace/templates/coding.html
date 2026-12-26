@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% set coding_workspace = true %}
 
 {% block body_attributes %} hx-sync="this:queue all" hx-disinherit="hx-sync"{% endblock %}
 
@@ -70,7 +71,7 @@
     }
   } catch (_) {}
 </script>
-<link rel="stylesheet" href="/static/css/coding.css">
+<link rel="stylesheet" href="/static/css/coding.css?v={{ (asset_versions|default({})).get('css/coding.css', '') }}">
 <style id="code-colours">
 {% for code in codes %}
 {% if code["kind"] == "code" %}
@@ -426,7 +427,7 @@ rect.ace-flash-{{ code["id"] }} {
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/codebook_headless_tree.js"></script>
+<script src="/static/js/codebook_headless_tree.js?v={{ (asset_versions|default({})).get('js/codebook_headless_tree.js', '') }}"></script>
 <script>
   window.__aceCurrentIndex = {{ current_index }};
   window.__aceTotalSources = {{ total_sources }};

@@ -558,3 +558,16 @@ def test_occupied_port_fails_without_disturbing_listener(tmp_path):
         with socket.create_connection(("127.0.0.1", port), timeout=2):
             accepted, _ = listener.accept()
             accepted.close()
+
+
+def test_only_current_versioned_assets_are_cached(client):
+    import re
+
+    html = client.get("/").text
+    path = re.search(r'src="(/static/js/runtime.js\?v=[0-9a-f]+)"', html)[1]
+    response = client.get(path, headers={"accept-encoding": "gzip"})
+    assert response.headers["content-encoding"] == "gzip"
+    assert "immutable" in response.headers["cache-control"]
+    for other in (path.split("?")[0], path + "old"):
+        assert "immutable" not in client.get(other).headers.get("cache-control", "")
+    assert "immutable" not in client.get("/").headers.get("cache-control", "")

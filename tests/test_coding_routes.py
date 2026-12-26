@@ -162,7 +162,7 @@ def test_coding_page_loads_codes_from_tree_endpoint(client_with_sources):
     resp = client.get("/code")
     assert resp.status_code == 200
     assert 'id="ace-headless-tree-mount"' in resp.text
-    assert 'src="/static/js/codebook_headless_tree.js"' in resp.text
+    assert 'src="/static/js/codebook_headless_tree.js?v=' in resp.text
     tree = client.get("/api/codes/tree")
     assert tree.status_code == 200
     names = {item.get("name") for item in tree.json()["items"].values()}
@@ -528,7 +528,7 @@ def test_coding_page_has_inline_collapse_restore_script(client_with_codes):
     body = r.text
     restore = 'ACE_BOOTSTRAP_PREF("ace-grid-collapsed")'
     assert restore in body
-    assert body.index(restore) < body.index('<link rel="stylesheet" href="/static/css/coding.css">')
+    assert body.index(restore) < body.index('<link rel="stylesheet" href="/static/css/coding.css?v=')
     assert "dataset.aceGridCollapsed" in body
 
 
