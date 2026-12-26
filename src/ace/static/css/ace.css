@@ -1,6 +1,7 @@
 /* ACE design tokens and base styles */
 
 :root {
+  --ace-statusbar-height: 24px;
   /* ── Colour ── */
   --ace-primary: #000000;
   --ace-primary-light: #424242;
@@ -110,7 +111,7 @@ body {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 24px;
+  height: var(--ace-statusbar-height);
   padding: 0 var(--ace-space-4);
   display: flex;
   align-items: center;
@@ -1379,7 +1380,7 @@ body {
   position: fixed;
   z-index: 20;
   left: 50%;
-  bottom: var(--ace-space-4);
+  bottom: calc(var(--ace-statusbar-height) + var(--ace-space-4));
   transform: translateX(-50%);
   width: min(420px, calc(100vw - 32px));
   display: grid;
@@ -1823,4 +1824,8 @@ body {
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ace-text);
+}
+
+[data-folder-preview-canvas-text][aria-busy="true"] {
+  opacity: 0.55;
 }
