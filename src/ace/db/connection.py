@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ace.db.migrations import NewerSchemaVersionError, check_and_migrate
-from ace.db.schema import ACE_APPLICATION_ID, SCHEMA_VERSION, create_schema
+from ace.db.schema import ACE_APPLICATION_ID, SCHEMA_VERSION, create_schema, ensure_lookup_indexes
 from ace.models.project import add_coder
 
 
@@ -97,6 +97,7 @@ def open_project(path: str | Path) -> sqlite3.Connection:
             raise NewerSchemaVersionError(file_version, SCHEMA_VERSION)
         conn.execute("PRAGMA journal_mode = WAL")
         check_and_migrate(conn)
+        ensure_lookup_indexes(conn)
     except Exception:
         conn.close()
         raise

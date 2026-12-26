@@ -138,3 +138,23 @@ def test_coder_name_unique(schema_conn):
         schema_conn.execute(
             "INSERT INTO coder (id, name) VALUES ('c2', 'Alice')"
         )
+
+
+def test_open_restores_lookup_indexes_without_changing_format(tmp_db, schema_conn):
+    from ace.db.connection import open_project
+
+    schema_conn.executescript("""
+        DROP INDEX idx_annotation_source;
+        DROP INDEX idx_source_order;
+        DROP INDEX idx_source_note_coder;
+        CREATE INDEX idx_assignment_source ON assignment(source_id);
+    """)
+    schema_conn.close()
+    conn = open_project(tmp_db)
+    try:
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert {"idx_annotation_source", "idx_source_order", "idx_source_note_coder"} <= indexes
+        assert "idx_assignment_source" not in indexes
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    finally:
+        conn.close()
