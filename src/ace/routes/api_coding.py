@@ -119,6 +119,7 @@ def annotate(
 
         return _annotation_only_response(
             request, conn, coder_id, current_index, ann_id, extra=status_html,
+            source_snapshot=(source_id, source_row["content_text"]),
         )
 
 
@@ -409,16 +410,15 @@ def flag_route(
     source_index: int = Form(default=0),
 ):
     """Toggle the flagged status of the current source."""
-    from ace.models.assignment import get_assignments_for_coder, set_flagged
+    from ace.models.assignment import get_assignment_at_index, set_flagged
 
     coder_id = _require_coder(request)
 
     with _project_db(request) as conn:
-        assignments = get_assignments_for_coder(conn, coder_id)
-        if not assignments or source_index >= len(assignments):
+        assignment = get_assignment_at_index(conn, coder_id, source_index)
+        if assignment is None:
             return HTMLResponse("", status_code=400)
 
-        assignment = assignments[source_index]
         source_id = assignment["source_id"]
         prev_flagged = bool(assignment["flagged"])
         new_flagged = not prev_flagged
@@ -552,7 +552,7 @@ def annotate_sentence(
         end = unit["end_offset"]
 
         # Check if this exact code already exists on this sentence (toggle)
-        existing = get_annotations_for_source(conn, source_id, coder_id)
+        existing = get_annotations_for_source(conn, source_id, coder_id, offsets_only=True)
         existing_same_code = None
         for ann in existing:
             if ann["start_offset"] < end and ann["end_offset"] > start:
@@ -619,6 +619,7 @@ def annotate_sentence(
         status_html = _oob_status(status_msg, "ok").body.decode()
         return _annotation_only_response(
             request, conn, coder_id, current_index, ann_id, extra=status_html,
+            source_snapshot=(source_id, source_text),
         )
 
 
@@ -683,4 +684,5 @@ def delete_sentence_annotations(
         return _annotation_only_response(
             request, conn, coder_id, current_index,
             most_recent["id"] if most_recent else None, extra,
+            source_snapshot=(source_id, source_text),
         )

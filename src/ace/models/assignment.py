@@ -75,18 +75,35 @@ def has_assignment(conn: sqlite3.Connection, source_id: str, coder_id: str) -> b
     ).fetchone() is not None
 
 
-def get_source_id_at_index(
+def get_assignment_at_index(
     conn: sqlite3.Connection, coder_id: str, index: int,
-) -> str | None:
+) -> sqlite3.Row | None:
     """Read one position in the same current order as the full assignment list."""
     # SQLite binds signed 64-bit integers; out-of-range positions cannot refer
     # to a row and must retain the old lookup's missing-source response.
     if index < 0 or index > 2**63 - 1:
         return None
-    row = conn.execute(
-        "SELECT a.source_id FROM assignment a "
+    return conn.execute(
+        "SELECT a.source_id, a.flagged FROM assignment a "
         "JOIN source s ON a.source_id = s.id "
         "WHERE a.coder_id = ? ORDER BY s.sort_order, s.rowid LIMIT 1 OFFSET ?",
         (coder_id, index),
     ).fetchone()
+
+
+def get_source_id_at_index(
+    conn: sqlite3.Connection, coder_id: str, index: int,
+) -> str | None:
+    row = get_assignment_at_index(conn, coder_id, index)
     return row["source_id"] if row is not None else None
+
+
+def assignment_position(conn: sqlite3.Connection, coder_id: str, source_id: str):
+    """Return the zero-based position and total in the same order as the sidebar."""
+    return conn.execute(
+        "SELECT position, total FROM ("
+        "SELECT a.source_id, ROW_NUMBER() OVER (ORDER BY s.sort_order, s.rowid) - 1 AS position, "
+        "COUNT(*) OVER () AS total FROM assignment a JOIN source s ON s.id = a.source_id "
+        "WHERE a.coder_id = ?) WHERE source_id = ?",
+        (coder_id, source_id),
+    ).fetchone()

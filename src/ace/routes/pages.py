@@ -108,7 +108,7 @@ def _source_annotation_context(
     codes_list = [dict(code) for code in list_codes(conn)]
     codes_by_id = {code["id"]: code for code in codes_list}
     annotations_list = (
-        [dict(ann) for ann in get_annotations_for_source(conn, source_id, coder_id)]
+        [dict(ann) for ann in get_annotations_for_source(conn, source_id, coder_id, offsets_only=True)]
         if source_id else []
     )
 

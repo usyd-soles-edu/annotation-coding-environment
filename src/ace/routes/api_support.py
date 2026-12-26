@@ -1351,6 +1351,8 @@ def _annotation_only_response(
     target_index: int,
     annotation_id: str | None,
     extra: str = "",
+    *,
+    source_snapshot: tuple[str, str] | None = None,
 ) -> HTMLResponse:
     """OOB-only response for routes that don't change source text or codes.
 
@@ -1385,8 +1387,11 @@ def _annotation_only_response(
     else:
         source_id = annotation["source_id"]
         code_id = annotation["code_id"]
-        content = get_source_content(conn, source_id)
-        source_text = content["content_text"] if content else ""
+        if source_snapshot and source_snapshot[0] == source_id:
+            source_text = source_snapshot[1]
+        else:
+            content = get_source_content(conn, source_id)
+            source_text = content["content_text"] if content else ""
         ctx = _source_annotation_context(
             conn, coder_id, source_id, source_text, (),
             render_sentences=False,
@@ -1531,7 +1536,7 @@ def _build_undo_response(
             "codebook_changed": bool,
         }
     """
-    from ace.models.assignment import get_assignments_for_coder
+    from ace.models.assignment import assignment_position
 
     description = result["description"]
     notification = result.get("notification", description)
@@ -1546,11 +1551,8 @@ def _build_undo_response(
     same_source = False
 
     if source_id is not None:
-        assignments = get_assignments_for_coder(conn, coder_id)
-        idx = next(
-            (i for i, a in enumerate(assignments) if a["source_id"] == source_id),
-            None,
-        )
+        position = assignment_position(conn, coder_id, source_id)
+        idx = position["position"] if position is not None else None
         if idx is None:
             suffix = " (source no longer assigned)"
             description += suffix
@@ -1560,7 +1562,7 @@ def _build_undo_response(
             from ace.services.shared_source_position import remember_source_position
             remember_source_position(request, conn, coder_id, source_id)
             headers["HX-Trigger"] = json.dumps(
-                {"ace-navigate": {"index": target_index, "total": len(assignments)}}
+                {"ace-navigate": {"index": target_index, "total": position["total"]}}
             )
         else:
             same_source = True
