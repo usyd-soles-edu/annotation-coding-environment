@@ -1050,7 +1050,7 @@ def _inject_oob(html: str, element_id: str) -> str:
     return html.replace(f'id="{element_id}"', f'id="{element_id}" hx-swap-oob="outerHTML"', 1)
 
 
-def _render_colour_style_oob(codes: list[dict]) -> str:
+def _render_colour_style_oob(codes: list[dict], client_version: str = "") -> str:
     """Generate <style> block with per-code CSS classes and SVG rect fill rules.
 
     Emits three rules per code:
@@ -1058,6 +1058,11 @@ def _render_colour_style_oob(codes: list[dict]) -> str:
     - rect.ace-hl-{cid}: fill for annotation highlight rects in the SVG overlay
     - rect.ace-flash-{cid}: fill for temporary chip-click flash rects
     """
+    from ace.models.codebook import colour_version
+
+    version = colour_version(codes)
+    if version == client_version:
+        return ""
     parts = []
     for code in codes:
         # Folders carry colour='' (NOT NULL column); skip them — only kind='code'
@@ -1078,7 +1083,7 @@ def _render_colour_style_oob(codes: list[dict]) -> str:
             f"rect.ace-flash-{cid} {{"
             f" fill: rgba({r},{g},{b},0.70); }}"
         )
-    return f'<style id="code-colours" hx-swap-oob="outerHTML">{chr(10).join(parts)}</style>'
+    return f'<style id="code-colours" data-version="{version}" hx-swap-oob="outerHTML">{chr(10).join(parts)}</style>'
 
 
 def _render_ann_data_oob(ctx: dict) -> str:
@@ -1168,7 +1173,7 @@ def _render_full_coding_oob(
     if include_sidebar:
         block_html = render_block(templates.env, "coding.html", "code_sidebar", ctx)
         parts.append(_inject_oob(block_html, "code-sidebar"))
-    parts.append(_render_colour_style_oob(ctx["codes"]))
+    parts.append(_render_colour_style_oob(ctx["codes"], request.headers.get("x-ace-colours", "")))
     parts.append(_render_ann_data_oob(ctx))
     if client_source_snapshot != ctx["sources_snapshot_version"]:
         parts.append(_render_sources_data_oob(ctx))
@@ -1418,7 +1423,7 @@ def _annotation_only_response(
     parts = [
         _inject_oob(applied_html, "ace-applied-codes-panel"),
         _inject_oob(applied_rail_html, "ace-applied-codes-rail"),
-        _render_colour_style_oob(ctx["codes"]),
+        _render_colour_style_oob(ctx["codes"], request.headers.get("x-ace-colours", "")),
         _render_ann_data_oob(ctx),
     ]
     if full_refresh:

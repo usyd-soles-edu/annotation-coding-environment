@@ -2436,6 +2436,8 @@
     if (window.__aceEditorTabId) {
       evt.detail.headers["X-Ace-Tab-Id"] = window.__aceEditorTabId;
     }
+    const colours = document.getElementById("code-colours")?.dataset.version;
+    if (colours) evt.detail.headers["X-Ace-Colours"] = colours;
     if (_countInvalidationGeneration > _countRefreshGeneration) {
       evt.detail.headers["X-Ace-Counts-Dirty"] = String(_countInvalidationGeneration);
     }

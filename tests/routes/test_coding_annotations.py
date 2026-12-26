@@ -1547,3 +1547,20 @@ def test_redo_route_refuses_annotation_whose_code_was_deleted_externally(tmp_pat
         assert get_annotations_for_source(check_conn, source_id, coder_id) == []
     finally:
         check_conn.close()
+
+
+def test_colour_styles_sent_only_when_browser_palette_is_stale(client_with_codes):
+    client, _, code_a, _, db_path = client_with_codes
+    page = client.get("/code")
+    version = re.search(r'id="code-colours" data-version="([^"]+)"', page.text)[1]
+    headers = {"X-Ace-Colours": version}
+    data = {"code_id": code_a, "current_index": 0, "sentence_index": 0}
+    applied = client.post("/api/code/apply-sentence", data=data, headers=headers)
+    assert applied.status_code == 200
+    assert 'id="code-colours"' not in applied.text
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE codebook_code SET colour='#123456' WHERE id=?", (code_a,))
+    removed = client.post("/api/code/apply-sentence", data=data, headers=headers)
+    assert removed.status_code == 200
+    assert 'id="code-colours"' in removed.text
+    assert "rgba(18,52,86," in removed.text
