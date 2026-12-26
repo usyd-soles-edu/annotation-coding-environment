@@ -598,12 +598,13 @@
     </div>`;
     }).join("");
   }
-  renderTracksFresh();
 
   // displayOrder drives both tracks order (left column) and table grouping.
   // Rebuilt whenever `sortBy` changes so the two columns read top-to-bottom
   // in the same order.
-  let displayOrder = computeDisplayOrder();
+  let displayOrder = [];
+  let tableScope = null;
+  let filterTimer;
 
   function indexSources(items) {
     const lookup = new Map();
@@ -616,36 +617,57 @@
 
   function bySrcIdx(idx) { return sourcesByIdx.get(idx); }
 
+  function sameExcerpts(previous, next) {
+    // The template and JSON endpoint serialise object keys in different orders.
+    return previous.length === next.length && previous.every((source, i) => {
+      const other = next[i];
+      return source.idx === other.idx && source.name === other.name
+        && source.excerpts.length === other.excerpts.length
+        && source.excerpts.every((excerpt, j) => {
+          const candidate = other.excerpts[j];
+          return excerpt.id === candidate.id && excerpt.start === candidate.start
+            && excerpt.end === candidate.end && excerpt.text === candidate.text
+            && excerpt.pos_pct === candidate.pos_pct && excerpt.width_pct === candidate.width_pct;
+        });
+    });
+  }
+
   function renderForData(newData) {
     const prevCode = data?.code || null;
+    const sameContent = tableScope !== null && prevCode?.id === newData.code.id
+      && sameExcerpts(sources, newData.sources);
     data = newData;
     sources = data.sources;
     sourcesByIdx = indexSources(sources);
 
-    // Reset selection / cursor / filter state
-    selectedSources.clear();
-    selectedExcerpt = null;
-    anchorIdx = null;
-    tracksCursorIdx = -1;
-    excerptsCursorId = null;
-    filterText = "";
-    if (searchEl) searchEl.value = "";
-    rememberedCursor.tracks = null;
-    rememberedCursor.excerpts = null;
-    clearTimeout(liveTimer);
+    // A metadata-only refresh must leave the reader's place and focus intact.
+    if (!sameContent) {
+      clearTimeout(filterTimer);
+      // Reset selection / cursor / filter state
+      selectedSources.clear();
+      selectedExcerpt = null;
+      anchorIdx = null;
+      tracksCursorIdx = -1;
+      excerptsCursorId = null;
+      filterText = "";
+      if (searchEl) searchEl.value = "";
+      rememberedCursor.tracks = null;
+      rememberedCursor.excerpts = null;
+      clearTimeout(liveTimer);
 
-    // Reset sort chip — every code switch goes back to source-order sort
-    sortBy = "source";
-    if (toolbarEl) {
-      toolbarEl.querySelectorAll("[data-sort]").forEach((c) =>
-        c.setAttribute("aria-pressed", c.dataset.sort === "source" ? "true" : "false"));
+      // Reset sort chip — every code switch goes back to source-order sort
+      sortBy = "source";
+      if (toolbarEl) {
+        toolbarEl.querySelectorAll("[data-sort]").forEach((c) =>
+          c.setAttribute("aria-pressed", c.dataset.sort === "source" ? "true" : "false"));
+      }
+
+      // Rebuild tracks DOM and recompute display order
+      renderTracksFresh();
+      displayOrder = computeDisplayOrder();
+      tableScope = null;
+      updateUI({ announce: false });
     }
-
-    // Rebuild tracks DOM and recompute display order
-    renderTracksFresh();
-    displayOrder = computeDisplayOrder();
-    renderTracks();
-    updateUI({ announce: false });
 
     // Header / title / colour
     const shell = document.getElementById("code-view");
@@ -731,6 +753,10 @@
       const visible = getVisibleSources();
       srcSet = displayOrder.filter((idx) => visible.has(idx));
     }
+
+    const scope = JSON.stringify([srcSet, selectedExcerpt, sortBy, filterText]);
+    if (scope === tableScope) return;
+    tableScope = scope;
 
     // Flatten to {src, excerpt, localIdx}
     let items = [];
@@ -1084,7 +1110,7 @@
 
     // Update context bar with "Excerpt N of M in <source>"
     const srcIdx = parseInt(target.dataset.srcIdx, 10);
-    const src = (data.sources || []).find((s) => s.idx === srcIdx);
+    const src = bySrcIdx(srcIdx);
     const srcName = (src && (src.name || src.display_id)) || `Source ${srcIdx}`;
     if (ctxEl) {
       ctxEl.innerHTML = `Excerpt <b>${idx + 1}</b> of <b>${rows.length}</b> in <b>${escapeHtml(srcName)}</b>`;
@@ -1211,13 +1237,12 @@
   if (searchEl) {
     searchEl.addEventListener("input", (evt) => {
       filterText = evt.target.value.trim();
-      updateUI(); // announce — filter changed, visible excerpt set updated
+      clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => updateUI(), 90);
     });
   }
 
   // --- Code metadata editor ---
-  populateCodeEditor();
-  setCodeViewMode("review", { focusName: false, skipDirtyCheck: true, announce: false });
 
   if (reviewModeBtn) {
     reviewModeBtn.addEventListener("click", () => {
@@ -1326,7 +1351,7 @@
       if (row.hidden || row.style.display === "none" || row.getAttribute("aria-hidden") === "true") {
         return false;
       }
-      if (!isVisible(row)) return false;
+      // The tree mounts only expanded, matching rows. Its visibility was checked above.
       return true;
     });
   }

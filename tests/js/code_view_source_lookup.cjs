@@ -16,14 +16,15 @@ function section(start, end) {
 const initial = section("  let data =", "\n\n  const tracksEl");
 const lookup = section(source.includes("  function indexSources(")
   ? "  function indexSources(" : "  function bySrcIdx(", "\n\n  function renderForData(");
-const refresh = section("  function renderForData(", "    // Reset selection") + "}\n";
+const refresh = section("  function renderForData(", "    // A metadata-only refresh") + "}\n";
 const table = section("  function renderTable()", "  // After renderTable()");
 const escaping = section("  function escapeHtml(", "\n\n  // Throttled");
 
 function harness(sources, overrides = {}) {
   const context = {
     dataEl: { textContent: "unused" },
-    JSON: { parse: () => ({ sources, stats: { excerpts: sources.length } }) },
+    tableScope: null,
+    JSON: { stringify: JSON.stringify, parse: () => ({ sources, stats: { excerpts: sources.length } }) },
     tableEl: { innerHTML: "" },
     displayOrder: sources.map(s => s.idx),
     selectedSources: new Set(), selectedExcerpt: null,
@@ -53,7 +54,7 @@ for (const options of [{}, { sortBy: "length" }, { sortBy: "position" },
   const context = harness(fixtures(6), options);
   vm.runInContext("renderTable()", context);
   const actual = context.tableEl.innerHTML;
-  vm.runInContext("bySrcIdx = idx => sources.find(s => s.idx === idx); renderTable()", context);
+  vm.runInContext("tableScope = null; bySrcIdx = idx => sources.find(s => s.idx === idx); renderTable()", context);
   assert.equal(actual, context.tableEl.innerHTML);
 }
 
