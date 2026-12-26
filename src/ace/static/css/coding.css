@@ -2667,12 +2667,12 @@ html:not([data-ace-grid-collapsed="1"]) .ace-sidebar-grid {
   margin-left: var(--ace-space-2);
   font-weight: var(--ace-weight-semibold);
 }
-.ace-grid-header[aria-expanded="false"]::after { content: "Show"; }
+html[data-ace-grid-collapsed="1"] .ace-grid-header::after { content: "Show"; }
 .ace-grid-chevron {
   transition: transform var(--ace-transition);
   flex-shrink: 0;
 }
-.ace-grid-header[aria-expanded="false"] .ace-grid-chevron {
+html[data-ace-grid-collapsed="1"] .ace-grid-chevron {
   transform: rotate(-90deg);
 }
 

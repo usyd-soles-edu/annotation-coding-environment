@@ -61,7 +61,10 @@
     } catch (_) {}
   }
 
+  const values = new Map();
+
   function mirror(key, value) {
+    values.set(key, value);
     try {
       if (value === null) localStorage.removeItem(key);
       else localStorage.setItem(key, value);
@@ -69,8 +72,11 @@
   }
 
   function get(key) {
-    try { return localStorage.getItem(key); }
-    catch (_) { return entries[key]?.value ?? null; }
+    if (!values.has(key)) {
+      try { values.set(key, localStorage.getItem(key)); }
+      catch (_) { values.set(key, entries[key]?.value ?? null); }
+    }
+    return values.get(key);
   }
 
   async function post(action, key, value, revision) {
@@ -204,6 +210,8 @@
 
   window.addEventListener("focus", function () { void init(); });
   window.addEventListener("storage", function (event) {
+    if (!event.key) values.clear();
+    else values.delete(event.key);
     if (event.key?.startsWith(PENDING_PREFIX)) void init();
   });
   window.ACE_PREFS = { get: get, set: set, remove: function (key) { set(key, null); } };

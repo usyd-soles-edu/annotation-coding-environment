@@ -593,6 +593,17 @@
     return true;
   }
 
+  const seenHints = new Set();
+  function _firstHint(key) {
+    if (seenHints.has(key)) return false;
+    seenHints.add(key);
+    try {
+      if (localStorage.getItem(key) === "1") return false;
+      localStorage.setItem(key, "1");
+    } catch (_) {}
+    return true;
+  }
+
   document.addEventListener("focusin", function (e) {
     const t = e.target;
     if (!t || !t.closest) return;
@@ -607,14 +618,13 @@
       const fromTextPanel = e.relatedTarget && e.relatedTarget.closest
         && e.relatedTarget.closest("#text-panel");
       if (fromTextPanel
-          && !localStorage.getItem("ace-tab-hint-seen")
           && document.getElementById("text-panel")
-          && typeof window._setStatus === "function") {
+          && typeof window._setStatus === "function"
+          && _firstHint("ace-tab-hint-seen")) {
         window._setStatus(
           "Tab moves between panels · ⌥→ to move into a folder",
           "ok",
         );
-        localStorage.setItem("ace-tab-hint-seen", "1");
       }
     } else if (t.closest("#ace-right-inspector")) {
       _setActiveZone("applied");
@@ -1574,10 +1584,7 @@
   // One-shot status hint when a code hotkey is pressed but the codebook has
   // no codes yet. Gated by localStorage so it never nags. See issue #75.
   function _maybeNoCodeHint() {
-    try {
-      if (localStorage.getItem("ace-no-code-hint-seen") === "1") return;
-      localStorage.setItem("ace-no-code-hint-seen", "1");
-    } catch (_) {}
+    if (!_firstHint("ace-no-code-hint-seen")) return;
     if (typeof window._setStatus === "function") {
       window._setStatus("No codes yet \u2014 add one in the codebook", "ok");
     }
@@ -1707,7 +1714,7 @@
     if (!host) return;
     const st = _aceSourceGridState;
     const total = st.sources.length;
-    if (total === 0) { host.replaceChildren(); return; }
+    if (total === 0) { st.refreshMarkers = null; host.replaceChildren(); return; }
 
     const W = host.clientWidth || 240;
     const H = 38;
@@ -1717,21 +1724,7 @@
 
     const nPoints = Math.max(40, Math.min(160, Math.floor(innerW / 4)));
     let maxCount = 1;
-    const flaggedXs = new Set();
-    const noteXs = new Set();
-    let flaggedCount = 0;
-    let noteCount = 0;
-    for (let k = 0; k < total; k++) {
-      const source = st.sources[k];
-      if (source.count > maxCount) maxCount = source.count;
-      if (source.flagged || source.note) {
-        // Sources closer than one pixel share a tick, keeping the SVG path
-        // bounded by the sparkline width even for large projects.
-        const x = Math.round(padX + (k / denom) * innerW);
-        if (source.flagged) { flaggedXs.add(x); flaggedCount++; }
-        if (source.note) { noteXs.add(x); noteCount++; }
-      }
-    }
+    for (const source of st.sources) maxCount = Math.max(maxCount, source.count);
 
     // One vertex per source so peaks land exactly at playhead positions.
     // Downsample with interpolation only when total exceeds the render
@@ -1789,18 +1782,37 @@
       x: vpX1.toFixed(1), y: 0,
       width: vpW.toFixed(1), height: H,
     }));
-    if (flaggedXs.size) {
-      svg.appendChild(mk("path", {
-        class: "spark-flag-ticks",
-        d: [...flaggedXs].map(x => `M${x},${H - 11}v6`).join(" "),
-      }));
-    }
-    if (noteXs.size) {
-      svg.appendChild(mk("path", {
-        class: "spark-note-ticks",
-        d: [...noteXs].map(x => `M${x},${H - 4}v5`).join(" "),
-      }));
-    }
+    // Marker updates leave the density curve, playhead and tile nodes intact.
+    st.refreshMarkers = function () {
+      const counts = [];
+      for (const [key, className, y, height] of [
+        ["flagged", "spark-flag-ticks", H - 11, 6],
+        ["note", "spark-note-ticks", H - 4, 5],
+      ]) {
+        const ticks = new Set();
+        let count = 0;
+        st.sources.forEach((source, index) => {
+          if (!source[key]) return;
+          count++;
+          ticks.add(Math.round(padX + (index / denom) * innerW));
+        });
+        counts.push(count);
+        let path = svg.querySelector("." + className);
+        if (!count) {
+          path?.remove();
+          continue;
+        }
+        if (!path) {
+          path = mk("path", { class: className });
+          svg.insertBefore(path, svg.querySelector(".spark-playhead"));
+        }
+        path.setAttribute("d", [...ticks].map(x => `M${x},${y}v${height}`).join(" "));
+      }
+      host.setAttribute("aria-label",
+        `Source density overview: ${counts[0]} flagged (orange ticks), ` +
+        `${counts[1]} with notes (gold ticks). Click to jump to a range`);
+    };
+    st.refreshMarkers();
     svg.appendChild(mk("line", {
       class: "spark-playhead",
       x1: playX, x2: playX, y1: 0, y2: H,
@@ -1830,9 +1842,7 @@
     });
 
     host.replaceChildren(svg);
-    host.setAttribute("aria-label",
-      `Source density overview: ${flaggedCount} flagged (orange ticks), ` +
-      `${noteCount} with notes (gold ticks). Click to jump to a range`);
+
   }
 
   function _aceTileCols() {
@@ -2045,6 +2055,17 @@
     _aceRenderSparkline();
   };
 
+  function _updateSourceMarker(blob, source, marker, active) {
+    const state = _aceSourceGridState;
+    delete blob.dataset.snapshotVersion;
+    state.sourceDataText = JSON.stringify(state.sources);
+    blob.textContent = state.sourceDataText;
+    state.tilesEl?.querySelector(`[data-source-index="${source.index}"]`)
+      ?.classList.toggle(marker, active);
+    state.refreshMarkers?.();
+    _aceUpdateInspector();
+  }
+
   function _aceSetSourceFlag(sourceIndex, flagged) {
     const blob = document.getElementById("ace-sources-data");
     if (!blob) return;
@@ -2052,9 +2073,7 @@
     const source = sources[sourceIndex];
     if (!source || source.index !== sourceIndex) return;
     source.flagged = flagged;
-    delete blob.dataset.snapshotVersion;
-    blob.textContent = JSON.stringify(sources);
-    window._aceRenderSourceGrid();
+    _updateSourceMarker(blob, source, "flagged", flagged);
   }
 
   window._aceSetSourceNote = function (sourceId, hasNote) {
@@ -2064,9 +2083,7 @@
     const source = sources.find(s => s.source_id === sourceId);
     if (!source) return;
     source.note = hasNote;
-    delete blob.dataset.snapshotVersion;
-    blob.textContent = JSON.stringify(sources);
-    window._aceRenderSourceGrid();
+    _updateSourceMarker(blob, source, "note", hasNote);
   };
 
   /* ================================================================
