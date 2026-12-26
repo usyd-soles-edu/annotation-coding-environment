@@ -598,6 +598,8 @@ def test_agreement_results_support_keyboard_sort_and_row_expansion(
         try:
             page = browser.new_page()
             page.set_content(f'<div id="agreement-results">{response.text}</div>')
+            page.add_script_tag(content=client.get("/static/js/agreement_results.js").text)
+            page.evaluate("aceInitAgreementResults()")
             page.add_style_tag(path=str(Path(__file__).resolve().parents[1] / "src/ace/static/css/agreement.css"))
             header = page.locator('#per-code-table th[data-sort="code"]')
             button = header.locator("button")
@@ -971,3 +973,62 @@ def test_missing_paths_compute_invalidates_cached_exports(client_with_agreement_
 
     assert client.get("/api/agreement/export/results").status_code == 400
     assert client.get("/api/agreement/export/raw").status_code == 400
+
+
+@pytest.fixture(params=["chromium", "firefox", "webkit"])
+def agreement_browser(client_with_agreement_files, request):
+    from urllib.parse import urlsplit
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+    client, paths = client_with_agreement_files
+
+    def serve(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path == "/api/native/pick-files":
+            return route.fulfill(json={"paths": paths})
+        response = client.request(
+            req.method, path, content=req.post_data_buffer,
+            headers={"content-type": req.headers.get("content-type", "")},
+        )
+        route.fulfill(status=response.status_code, body=response.content,
+                      content_type=response.headers.get("content-type", "text/plain"))
+
+    with sync_api.sync_playwright() as playwright:
+        browser = getattr(playwright, request.param).launch()
+        try:
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.route("**/*", serve)
+            page.goto("http://127.0.0.1:8080/agreement")
+            yield page
+        finally:
+            browser.close()
+
+
+@pytest.mark.slow
+def test_agreement_failed_comparison_stops_polling_and_restores_review(agreement_browser):
+    page = agreement_browser
+    picks, polls = [], []
+
+    def record(request):
+        if request.url.endswith("/api/native/pick-files"):
+            picks.append(request)
+        if request.url.endswith("/api/agreement/progress"):
+            polls.append(request)
+
+    page.on("request", record)
+    page.route("**/api/agreement/progress", lambda route: route.fulfill(json={"percent": 10}))
+    page.route("**/api/agreement/compute", lambda route: route.fulfill(status=503, body="Failed"))
+    page.evaluate("() => { acePickAndCompute(); acePickAndCompute(); }")
+    compute = page.locator("[data-agreement-compute]")
+    compute.click()
+    page.locator("#ace-agreement-progress-label.is-error").wait_for()
+    assert len(picks) == 1
+    assert set(page.evaluate("history.state")) == {"aceAgreement", "key", "kind"}
+    count = len(polls)
+    page.wait_for_timeout(850)
+    assert len(polls) == count
+    page.evaluate("history.back()")
+    compute.wait_for()
+    assert compute.is_enabled()

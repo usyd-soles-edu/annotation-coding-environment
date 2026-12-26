@@ -11,14 +11,6 @@ body:has(.ace-agreement-page) {
   padding: 32px 24px 56px;
 }
 
-.ace-agreement-page:has(.ace-agreement-empty),
-.ace-agreement-page:has(.ace-agreement-loading),
-.ace-agreement-page:has(.ace-agreement-error),
-.ace-agreement-page:has(.ace-agreement-review) {
-  display: grid;
-  align-content: center;
-}
-
 .ace-agreement-page:has(.ace-agreement-empty) #agreement-results,
 .ace-agreement-page:has(.ace-agreement-loading) #agreement-results,
 .ace-agreement-page:has(.ace-agreement-error) #agreement-results,
@@ -28,12 +20,7 @@ body:has(.ace-agreement-page) {
   gap: var(--ace-space-4);
 }
 
-.ace-agreement-page:has(.ace-agreement-empty) .ace-agreement-title,
-.ace-agreement-page:has(.ace-agreement-loading) .ace-agreement-title,
-.ace-agreement-page:has(.ace-agreement-error) .ace-agreement-title,
-.ace-agreement-page:has(.ace-agreement-review) .ace-agreement-title {
-  text-align: center;
-}
+.ace-agreement-title { justify-self: start; }
 
 .ace-agreement-title {
   font-size: var(--ace-font-size-xl);
