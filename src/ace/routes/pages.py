@@ -36,6 +36,8 @@ from ace.services.shared_recent_project import remember_recent_project
 from ace.services.shared_preferences import preferences_for_request
 from ace.services.shared_source_position import position_key, remember_source_position
 
+from ace.services.project_worker import project_operation
+
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
 
@@ -66,7 +68,8 @@ async def new_project_page(request: Request):
 
 
 @router.get("/import", response_class=HTMLResponse)
-async def import_page(request: Request):
+@project_operation
+def import_page(request: Request):
     project_path: str | None = getattr(request.app.state, "project_path", None)
     if project_path is None or not Path(project_path).exists():
         raise HtmxRedirect("/")
@@ -328,7 +331,8 @@ async def agreement_page(request: Request):
 
 
 @router.get("/code", response_class=HTMLResponse)
-async def coding_page(
+@project_operation
+def coding_page(
     request: Request,
     index: int | None = Query(default=None),
     open_path: str | None = Query(default=None, alias="open"),
@@ -352,16 +356,20 @@ async def coding_page(
         # confirmation imports into the current database, so drop the store
         # before the newly opened project is published.
         _clear_project_import_state(request)
+        request.app.state.project_worker.close_connection()
         request.app.state.coding_context_cache.close()
         # Match /api/project/open: an owner left over from before the switch
         # must not lock out the page that is opening the project now.
         lease = getattr(request.app.state, "active_editor_tabs", None)
         previous_project = getattr(request.app.state, "project_path", None)
+        if previous_project != str(open_path):
+            request.app.state.undo_managers.clear()
         if lease is not None and previous_project != str(open_path):
             lease.clear_project(str(open_path))
         request.app.state.project_path = str(open_path)
         if coders:
             request.app.state.coder_id = coders[0]["id"]
+        request.app.state.project_worker.generation += 1
         request.app.state.active_projects.add(str(open_path))
         remember_recent_project(request, str(open_path))
 
@@ -434,7 +442,8 @@ async def coding_page(
 
 
 @router.get("/code/{code_id}/view", response_class=HTMLResponse)
-async def code_view_page(request: Request, code_id: str):
+@project_operation
+def code_view_page(request: Request, code_id: str):
     project_path: str | None = getattr(request.app.state, "project_path", None)
     if project_path is None or not Path(project_path).exists():
         raise HtmxRedirect("/")

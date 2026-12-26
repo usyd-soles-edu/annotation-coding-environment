@@ -19,6 +19,8 @@ from fastapi.responses import (
 )
 
 
+from ace.services.project_worker import project_operation
+
 router = APIRouter(prefix="/api")
 
 from ace.routes.api_support import (
@@ -42,7 +44,8 @@ from ace.routes.api_support import (
 
 
 @router.get("/code/{code_id}/view-data")
-async def code_view_data_json(request: Request, code_id: str):
+@project_operation
+def code_view_data_json(request: Request, code_id: str):
     """JSON payload that drives the /code/{id}/view audit view.
 
     Same dict that the page route embeds into <script id="ace-codeview-data">.
@@ -63,7 +66,8 @@ async def code_view_data_json(request: Request, code_id: str):
 
 
 @router.get("/codes/tree")
-async def codebook_tree_route(request: Request):
+@project_operation
+def codebook_tree_route(request: Request):
     """Return the current codebook tree as JSON for the Headless Tree island."""
     from ace.models.annotation import get_annotation_counts_by_code
     from ace.models.codebook import list_codes_with_tree
@@ -80,7 +84,8 @@ async def codebook_tree_route(request: Request):
 
 
 @router.post("/codes")
-async def create_code(
+@project_operation
+def create_code(
     request: Request,
     name: str = Form(...),
     current_index: int = Form(default=0),
@@ -138,7 +143,8 @@ async def create_code(
 
 
 @router.post("/codes/folder")
-async def create_folder_route(
+@project_operation
+def create_folder_route(
     request: Request,
     name: str = Form(...),
     parent_id: str = Form(default=""),
@@ -180,7 +186,8 @@ async def create_folder_route(
 
 
 @router.put("/codes/{code_id}/parent")
-async def set_code_parent_route(
+@project_operation
+def set_code_parent_route(
     request: Request,
     code_id: str,
     parent_id: str = Form(default=""),
@@ -281,7 +288,8 @@ async def set_code_parent_route(
 
 
 @router.post("/codes/{code_id}/indent-promote")
-async def indent_promote_route(
+@project_operation
+def indent_promote_route(
     request: Request,
     code_id: str,
     above_code_id: str = Form(...),
@@ -381,7 +389,8 @@ async def indent_promote_route(
 
 
 @router.post("/codes/cut-paste")
-async def cut_paste_route(
+@project_operation
+def cut_paste_route(
     request: Request,
     code_id: str = Form(...),
     target_id: str = Form(default=""),
@@ -461,7 +470,8 @@ async def cut_paste_route(
 
 
 @router.post("/codes/reorder-in-scope")
-async def reorder_in_scope_route(
+@project_operation
+def reorder_in_scope_route(
     request: Request,
     code_ids: str = Form(...),
     parent_id: str = Form(default=""),
@@ -550,7 +560,8 @@ async def reorder_in_scope_route(
 
 
 @router.post("/codes/reorder")
-async def reorder_codes_route(
+@project_operation
+def reorder_codes_route(
     request: Request,
     code_ids: str = Form(...),
     current_index: int = Form(default=0),
@@ -614,7 +625,8 @@ async def export_codebook(request: Request):
 
 
 @router.post("/codes/import")
-async def import_codebook(
+@project_operation
+def import_codebook(
     request: Request,
     codes_json: str = Form(...),
     current_index: int = Form(default=0),
@@ -674,7 +686,8 @@ async def import_codebook(
 
 
 @router.post("/codes/{code_id}/convert-to-folder")
-async def convert_code_to_folder_route(
+@project_operation
+def convert_code_to_folder_route(
     request: Request,
     code_id: str,
     current_index: int = Form(default=0),
@@ -755,10 +768,18 @@ async def update_code_route(
     Folder rename uses this same endpoint — folders share the `name` column
     and `kind='folder'` is preserved by `update_code`.
     """
+    form_data = await request.form()
+    return await request.app.state.project_worker.run(
+        request, _update_code, request, code_id, name, colour, definition,
+        current_index, codebook_mode, current_code_id, request_id, form_data,
+    )
+
+
+def _update_code(request, code_id, name, colour, definition, current_index,
+                 codebook_mode, current_code_id, request_id, form_data):
     from ace.models.codebook import update_code
 
     coder_id = _require_coder(request)
-    form_data = await request.form()
     name_submitted = "name" in form_data
     definition_submitted = "definition" in form_data
 
@@ -852,7 +873,8 @@ async def update_code_route(
 
 
 @router.delete("/codes/{code_id}")
-async def delete_code_route(
+@project_operation
+def delete_code_route(
     request: Request,
     code_id: str,
     current_index: int = Query(default=0),

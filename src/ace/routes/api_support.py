@@ -700,27 +700,35 @@ async def _parse_tabular_for_mapping(
             path.unlink(missing_ok=True)
         return _oob_status(f"Could not parse file: {e}")
 
-    if not is_current():
-        return stale_response()
-    active_job = getattr(app_state, "tabular_import_job", None)
-    if active_job is not None and not active_job.done.is_set():
-        app_state.import_preview_request_id = None
-        if cleanup:
-            path.unlink(missing_ok=True)
-        return _oob_status("An import is already running. Wait or cancel it first.")
+    def publish():
+        if not is_current():
+            return stale_response()
+        active_job = getattr(app_state, "tabular_import_job", None)
+        if active_job is not None and not active_job.done.is_set():
+            app_state.import_preview_request_id = None
+            if cleanup:
+                path.unlink(missing_ok=True)
+            return _oob_status("An import is already running. Wait or cancel it first.")
 
-    app_state.import_tmp_path = str(path)
-    app_state.import_tmp_cleanup = cleanup
-    app_state.import_source_name = filename
-    app_state.import_stage_project_path = project_path
-    stage_token = secrets.token_urlsafe(24)
-    app_state.import_stage_token = stage_token
-    app_state.import_stage_row_count = row_count
-    return HTMLResponse(
-        _build_import_mapping_fragment(
-            filename, leading, sampled, example_labels, columns, stage_token, row_count
+        app_state.import_tmp_path = str(path)
+        app_state.import_tmp_cleanup = cleanup
+        app_state.import_source_name = filename
+        app_state.import_stage_project_path = project_path
+        stage_token = secrets.token_urlsafe(24)
+        app_state.import_stage_token = stage_token
+        app_state.import_stage_row_count = row_count
+        return HTMLResponse(
+            _build_import_mapping_fragment(
+                filename, leading, sampled, example_labels, columns, stage_token, row_count
+            )
         )
-    )
+
+    try:
+        return await app_state.project_worker.run(request, publish)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return stale_response()
 
 
 def _infer_import_column_type(rows: list[dict], col_name: str) -> str:
@@ -1016,12 +1024,12 @@ def _get_undo_manager(request: Request):
 def _project_db(
     request: Request, project_path: str | Path | None = None,
 ) -> Iterator[sqlite3.Connection]:
-    """Context-manager form: yields a direct SQLite connection to the
-    current project and closes it on exit.
-
-    Replaces the old `_open_project_db` + `try/finally: conn.close()`
-    scaffold that appeared at ~20 call sites.
-    """
+    """Reuse the worker handle. Background jobs own separate connections."""
+    worker = getattr(request.app.state, "project_worker", None)
+    if worker and worker.owns_thread:
+        with worker.connection(project_path or request.app.state.project_path) as conn:
+            yield conn
+        return
     conn = sqlite3.connect(
         project_path if project_path is not None else request.app.state.project_path
     )

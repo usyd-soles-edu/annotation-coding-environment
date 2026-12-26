@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from fastapi import (
@@ -23,6 +24,8 @@ from ace.models.annotation import (
 from ace.models.codebook_invariants import InvariantError
 from ace.services.shared_source_position import remember_source_position
 
+
+from ace.services.project_worker import project_operation
 
 router = APIRouter(prefix="/api")
 
@@ -54,7 +57,8 @@ def _annotation_busy_response() -> Response:
 
 
 @router.post("/code/apply")
-async def annotate(
+@project_operation
+def annotate(
     request: Request,
     code_id: str = Form(...),
     current_index: int = Form(default=0),
@@ -119,7 +123,8 @@ async def annotate(
 
 
 @router.post("/code/delete-annotation")
-async def delete_annotation_route(
+@project_operation
+def delete_annotation_route(
     request: Request,
     annotation_id: str = Form(...),
     current_index: int = Form(default=0),
@@ -175,7 +180,8 @@ def _undo_conflict_response(
 
 
 @router.post("/undo")
-async def undo_route(
+@project_operation
+def undo_route(
     request: Request,
     current_index: int = Form(default=0),
     codebook_mode: str = Form(default="coding"),
@@ -229,7 +235,8 @@ async def undo_route(
 
 
 @router.post("/redo")
-async def redo_route(
+@project_operation
+def redo_route(
     request: Request,
     current_index: int = Form(default=0),
     codebook_mode: str = Form(default="coding"),
@@ -281,7 +288,8 @@ async def redo_route(
 
 
 @router.post("/navigation")
-async def navigation_route(
+@project_operation
+def navigation_route(
     request: Request,
     from_index: int = Form(...),
     to_index: int = Form(...),
@@ -372,10 +380,17 @@ async def code_cues_route(request: Request):
         raise HTTPException(status_code=400, detail="Invalid code-cue identity")
     text = str(payload.get("text", ""))
 
-    with _project_db(request) as conn:
-        cues = request.app.state.coding_context_cache.get_code_cues(
-            project_path, conn, text, limit=3,
-        )
+    state = request.app.state
+    cache = state.coding_context_cache
+    # Capture the generation between project operations, never partway through
+    # a switch or overwrite. Ranking stays off the project worker so edits
+    # need not wait for the wording index to be built.
+    generation = await state.project_worker.run(request, lambda: cache.cue_generation)
+    cues = await asyncio.to_thread(
+        cache.get_code_cues, project_path, text, generation=generation,
+    )
+    if generation != cache.cue_generation:
+        cues = []
 
     return JSONResponse({
         "request_id": request_id,
@@ -388,7 +403,8 @@ async def code_cues_route(request: Request):
 
 
 @router.post("/code/flag")
-async def flag_route(
+@project_operation
+def flag_route(
     request: Request,
     source_index: int = Form(default=0),
 ):
@@ -417,7 +433,8 @@ async def flag_route(
 
 
 @router.get("/source-note/{source_id}")
-async def get_source_note(request: Request, source_id: str):
+@project_operation
+def get_source_note(request: Request, source_id: str):
     """Return the current coder's note text for this source (empty if none)."""
     from ace.models.source_note import get_note
 
@@ -432,7 +449,8 @@ async def get_source_note(request: Request, source_id: str):
 
 
 @router.put("/source-note/{source_id}")
-async def put_source_note(
+@project_operation
+def put_source_note(
     request: Request,
     source_id: str,
     note_text: str = Form(default=""),
@@ -464,7 +482,8 @@ async def put_source_note(
 
 
 @router.head("/export/notes")
-async def export_notes_count_route(request: Request):
+@project_operation
+def export_notes_count_route(request: Request):
     """Report the current coder's note count without starting a download."""
     from ace.models.source_note import count_notes_for_export
 
@@ -488,7 +507,8 @@ async def export_notes_route(request: Request):
 
 
 @router.post("/code/apply-sentence")
-async def annotate_sentence(
+@project_operation
+def annotate_sentence(
     request: Request,
     code_id: str = Form(...),
     sentence_index: int = Form(...),
@@ -603,7 +623,8 @@ async def annotate_sentence(
 
 
 @router.post("/code/delete-sentence")
-async def delete_sentence_annotations(
+@project_operation
+def delete_sentence_annotations(
     request: Request,
     sentence_index: int = Form(...),
     current_index: int = Form(default=0),

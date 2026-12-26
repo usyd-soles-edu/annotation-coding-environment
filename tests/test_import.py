@@ -1951,3 +1951,36 @@ def test_folder_import_completed_uses_label_already_in_use_phrasing(
     # The skipped-duplicate notice must use 'label already in use' phrasing
     assert "label already in use" in resp.text.lower()
     assert "already present in this project" not in resp.text
+
+
+def test_switch_during_folder_scan_cannot_publish_old_preview(client_with_project, monkeypatch):
+    client, tmp_path = client_with_project
+    folder = tmp_path / "texts"
+    folder.mkdir()
+    (folder / "one.txt").write_text("First document", encoding="utf-8")
+    other = _make_other_project(tmp_path)
+    old = client.app.state.project_path
+    client.app.state.undo_managers[old] = object()
+    scanning = threading.Event()
+    release = threading.Event()
+    original = importer.build_folder_import_preview
+
+    def delayed_scan(*args):
+        scanning.set()
+        assert release.wait(10)
+        return original(*args)
+
+    monkeypatch.setattr(importer, "build_folder_import_preview", delayed_scan)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(client.post, "/api/import/folder", data={"path": str(folder)})
+        try:
+            assert scanning.wait(5)
+            opened = pool.submit(client.post, "/api/project/open", data={"path": str(other)})
+            assert opened.result(timeout=5).headers["hx-redirect"] == "/import"
+            assert old not in client.app.state.undo_managers
+        finally:
+            release.set()
+        response = pending.result(timeout=5)
+    assert response.status_code == 409
+    assert "manifest_token" not in response.text
+    assert _source_display_ids(other) == []

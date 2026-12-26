@@ -31,6 +31,7 @@ from ace.services.browser_runtime import (
     BrowserSessionTracker,
 )
 from ace.services.coding_context_cache import CodingContextCache
+from ace.services.project_worker import ProjectWorker
 from ace.services.shared_recent_project import SharedRecentProjectStore
 from ace.services.shared_preferences import SharedPreferencesStore
 from ace.services.shared_source_position import SharedSourcePositionStore
@@ -135,6 +136,7 @@ class _EditorTabGuardMiddleware:
             return
 
         request = Request(scope)
+        scope["ace.project_generation"] = scope["app"].state.project_worker.generation
         if request.method not in self._SAFE_METHODS:
             path = request.url.path
             guarded = (
@@ -143,6 +145,7 @@ class _EditorTabGuardMiddleware:
             )
             tab_id = request.headers.get("x-ace-tab-id", "").strip()
             if guarded and tab_id:
+                scope["ace.guarded_tab"] = tab_id
                 app_state = scope["app"].state
                 lease = getattr(app_state, "active_editor_tabs", None)
                 project_path = getattr(app_state, "project_path", None)
@@ -174,11 +177,9 @@ class _EditorTabGuardMiddleware:
 
 
 def get_db(request: Request) -> Generator[sqlite3.Connection, None, None]:
-    """Open a per-request SQLite connection for the current project.
+    """Borrow the worker connection or open a dedicated one outside the worker.
 
-    Validates that the project path exists and has the correct application_id.
-    Enables foreign keys and WAL mode. Closes the connection when the request
-    is done.
+    Both paths check the application ID and enable foreign keys and WAL mode.
 
     Raises HtmxRedirect("/") if no project is set, the path doesn't exist,
     or the file is not a valid ACE database.
@@ -190,6 +191,12 @@ def get_db(request: Request) -> Generator[sqlite3.Connection, None, None]:
     path = Path(project_path)
     if not path.exists():
         raise HtmxRedirect("/")
+
+    worker = getattr(request.app.state, "project_worker", None)
+    if worker and worker.owns_thread:
+        with worker.connection(path) as conn:
+            yield conn
+        return
 
     conn = sqlite3.connect(str(path))
     try:
@@ -236,17 +243,19 @@ class FolderImportManifestStore:
     ) -> None:
         self.ttl_seconds = ttl_seconds
         self.max_records = max_records
+        self._lock = threading.Lock()
         self._records: dict[str, tuple["FolderImportManifest", float]] = {}
 
     def put(self, token: str, manifest: "FolderImportManifest") -> None:
         """Save one manifest under ``token`` with a fresh expiry."""
-        self._purge_expired()
-        if self.max_records <= 0:
-            return
-        while len(self._records) >= self.max_records:
-            oldest = min(self._records, key=lambda key: self._records[key][1])
-            del self._records[oldest]
-        self._records[token] = (manifest, time.monotonic() + self.ttl_seconds)
+        with self._lock:
+            self._purge_expired()
+            if self.max_records <= 0:
+                return
+            while len(self._records) >= self.max_records:
+                oldest = min(self._records, key=lambda key: self._records[key][1])
+                del self._records[oldest]
+            self._records[token] = (manifest, time.monotonic() + self.ttl_seconds)
 
     def peek(self, token: str) -> "FolderImportManifest | None":
         """Return the live manifest for ``token`` without consuming it.
@@ -255,14 +264,15 @@ class FolderImportManifestStore:
         Unlike ``take`` it leaves the record in place so ``take`` still works
         for the confirm step after any number of peek calls.
         """
-        record = self._records.get(token)
-        if record is None:
-            return None
-        manifest, expires_at = record
-        if time.monotonic() >= expires_at:
-            del self._records[token]
-            return None
-        return manifest
+        with self._lock:
+            record = self._records.get(token)
+            if record is None:
+                return None
+            manifest, expires_at = record
+            if time.monotonic() >= expires_at:
+                self._records.pop(token, None)
+                return None
+            return manifest
 
     def take(self, token: str) -> "FolderImportManifest | None":
         """Pop the live manifest for ``token``; None when unknown or expired.
@@ -270,21 +280,24 @@ class FolderImportManifestStore:
         Expiry is checked before the manifest is used, so an expired token
         is indistinguishable from an unknown one: both need a new preview.
         """
-        record = self._records.pop(token, None)
-        if record is None:
-            return None
-        manifest, expires_at = record
-        if time.monotonic() >= expires_at:
-            return None
-        return manifest
+        with self._lock:
+            record = self._records.pop(token, None)
+            if record is None:
+                return None
+            manifest, expires_at = record
+            if time.monotonic() >= expires_at:
+                return None
+            return manifest
 
     def clear(self) -> None:
         """Drop every saved manifest (the project changed)."""
-        self._records.clear()
+        with self._lock:
+            self._records.clear()
 
     def purge_expired(self) -> None:
         """Remove expired records without requiring a token operation."""
-        self._purge_expired()
+        with self._lock:
+            self._purge_expired()
 
     def _purge_expired(self) -> None:
         now = time.monotonic()
@@ -294,7 +307,7 @@ class FolderImportManifestStore:
             if now >= expires_at
         ]
         for token in expired:
-            del self._records[token]
+            self._records.pop(token, None)
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +402,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.active_projects = set()
     app.state.active_editor_tabs = ActiveEditorTabLease()
     app.state.coding_context_cache = CodingContextCache()
+    app.state.project_worker = ProjectWorker()
     app.state.browser_runtime_config = _runtime_config_from_env()
     runtime_file = app.state.browser_runtime_config.runtime_file
     app.state.shared_recent_project_store = (
@@ -443,6 +457,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             if monitor is not None:
                 monitor.stop()
                 app.state.browser_runtime_monitor = None
+            await app.state.project_worker.shutdown()
             app.state.coding_context_cache.close()
             conn: sqlite3.Connection | None = getattr(app.state, "db", None)
             if conn is not None:

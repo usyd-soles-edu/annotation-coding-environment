@@ -738,30 +738,40 @@ def test_navigation_skips_global_scan_until_another_connection_commits(
     assert '"flagged": true' in third.text
 
 
-def test_navigation_cache_closes_before_standalone_project_copy(tmp_path):
+@pytest.mark.parametrize("observer", ["navigation", "cues", "both"])
+def test_navigation_cache_closes_before_standalone_project_copy(tmp_path, observer):
     project = tmp_path / "checkpoint.ace"
     conn = create_project(project, "Checkpoint")
     coder_id = list_coders(conn)[0]["id"]
     source_id = add_source(conn, "S1", "Source text.", "row")
+    if observer == "cues":
+        # Navigation normally creates this assignment on first visit.
+        from ace.models.assignment import ensure_assignments
+
+        ensure_assignments(conn, coder_id)
     conn.close()
 
     app = create_app()
     with TestClient(app) as client:
         app.state.project_path = str(project)
         app.state.coder_id = coder_id
-        navigation = client.post(
-            "/api/navigation",
-            data={"from_index": 0, "to_index": 0},
-            headers={"HX-Request": "true"},
-        )
-        assert navigation.status_code == 200
+        if observer in {"navigation", "both"}:
+            navigation = client.post(
+                "/api/navigation",
+                data={"from_index": 0, "to_index": 0},
+                headers={"HX-Request": "true"},
+            )
+            assert navigation.status_code == 200
+        if observer in {"cues", "both"}:
+            app.state.coding_context_cache.get_code_cues(str(project), "Source text")
         other_runtime = sqlite3.connect(project)
         try:
-            other_runtime.execute(
+            edit = other_runtime.execute(
                 "UPDATE assignment SET flagged = 1 "
                 "WHERE source_id = ? AND coder_id = ?",
                 (source_id, coder_id),
             )
+            assert edit.rowcount == 1
             other_runtime.commit()
         finally:
             other_runtime.close()

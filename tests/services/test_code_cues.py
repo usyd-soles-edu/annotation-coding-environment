@@ -328,30 +328,30 @@ def test_code_cue_cache_reuses_index_and_refreshes_on_codebook_changes(
         conn = open_project(str(project_a))
         try:
             _require_fts5(conn)
-            first = cache.get_code_cues(str(project_a), conn, "feedback comments")
-            second = cache.get_code_cues(str(project_a), conn, "revise feedback")
+            first = cache.get_code_cues(str(project_a), "feedback comments")
+            second = cache.get_code_cues(str(project_a), "revise feedback")
             assert first and first[0]["code_id"] == code_a
             assert second and second[0]["code_id"] == code_a
             assert (fetch_calls, populate_calls) == (1, 1)
 
             # Unrelated annotation write bumps data_version without rebuilding FTS.
             add_annotation(conn, source_id, coder_id, code_a, 0, 8, "Feedback")
-            third = cache.get_code_cues(str(project_a), conn, "feedback comments")
+            third = cache.get_code_cues(str(project_a), "feedback comments")
             assert third and third[0]["code_id"] == code_a
-            assert (fetch_calls, populate_calls) == (2, 1)
+            assert (fetch_calls, populate_calls) == (1, 1)
 
             # Updating a code name/definition rebuilds the index.
             update_code(conn, code_a, name="Revision strategy", definition="Plans revisions.")
-            assert cache.get_code_cues(str(project_a), conn, "feedback comments") == []
-            updated = cache.get_code_cues(str(project_a), conn, "revision strategy")
+            assert cache.get_code_cues(str(project_a), "feedback comments") == []
+            updated = cache.get_code_cues(str(project_a), "revision strategy")
             assert updated and updated[0]["code_id"] == code_a
-            assert (fetch_calls, populate_calls) == (3, 2)
+            assert (fetch_calls, populate_calls) == (2, 2)
 
             # Deleting and restoring a code both refresh results.
             affected_anns, affected_children = delete_code(conn, code_a)
-            assert cache.get_code_cues(str(project_a), conn, "revision strategy") == []
+            assert cache.get_code_cues(str(project_a), "revision strategy") == []
             restore_code(conn, code_a, affected_anns, affected_children)
-            restored = cache.get_code_cues(str(project_a), conn, "revision strategy")
+            restored = cache.get_code_cues(str(project_a), "revision strategy")
             assert restored and restored[0]["code_id"] == code_a
             assert populate_calls == 4
         finally:
@@ -360,12 +360,13 @@ def test_code_cue_cache_reuses_index_and_refreshes_on_codebook_changes(
         # Switching projects isolates cached cue results.
         conn_b = open_project(str(project_b))
         try:
-            assert cache.get_code_cues(str(project_b), conn_b, "revision strategy") == []
-            other = cache.get_code_cues(str(project_b), conn_b, "peer dialogue")
+            assert cache.get_code_cues(str(project_b), "revision strategy") == []
+            other = cache.get_code_cues(str(project_b), "peer dialogue")
             assert other and other[0]["code_id"] == code_b
         finally:
             conn_b.close()
     finally:
         cache.close()
+        assert cache._cue_observer is None
         assert cache._cue_conn is None
         assert cache._cue_state is None
