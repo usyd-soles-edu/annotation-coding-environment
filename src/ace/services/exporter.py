@@ -4,11 +4,23 @@ import csv
 import json
 import sqlite3
 import tempfile
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from itertools import groupby
 from pathlib import Path
 
 _IDENTITY = object()
+
+_EXPORT_METADATA = """
+SELECT s.metadata_json FROM source s
+WHERE s.metadata_json IS NOT NULL AND EXISTS (
+    SELECT 1 FROM annotation a
+    JOIN coder c ON c.id = a.coder_id
+    JOIN codebook_code cc ON cc.id = a.code_id
+    WHERE a.source_id = s.id AND a.deleted_at IS NULL AND cc.deleted_at IS NULL
+)
+ORDER BY s.sort_order, s.id
+"""
 
 _EXPORT_QUERY_BASE = """
 SELECT
@@ -118,6 +130,31 @@ def merge_adjacent_annotations(annotations: list[dict], source_text: str) -> lis
     return result
 
 
+def _merged_passages(annotations: Iterable[dict], source_text: str) -> Iterator[dict]:
+    """Build the passage text and memo JSON once per completed span."""
+    current = None
+    memos = []
+    for ann in annotations:
+        identity = ann.get(_IDENTITY, ann)
+        if current is not None and (
+            identity["code_id"] != current.get(_IDENTITY, current)["code_id"]
+            or not 0 <= ann["start_offset"] - current["end_offset"] <= 5
+        ):
+            current["selected_text"] = source_text[current["start_offset"]:current["end_offset"]]
+            current["merged_memos_json"] = json.dumps(memos, ensure_ascii=False)
+            yield current
+            current = None
+            memos = []
+        if current is None:
+            current = dict(ann)
+        current["end_offset"] = ann["end_offset"]
+        memos.append({"annotation_id": identity["annotation_id"], "memo": ann["memo"]})
+    if current is not None:
+        current["selected_text"] = source_text[current["start_offset"]:current["end_offset"]]
+        current["merged_memos_json"] = json.dumps(memos, ensure_ascii=False)
+        yield current
+
+
 def _export_row(
     row: sqlite3.Row,
     meta_keys: list[str],
@@ -145,40 +182,21 @@ def _iter_merged_export_rows(
     meta_fieldnames: dict[str, str],
 ):
     """Merge one source/coder/code group at a time without loading all rows."""
-    key = lambda row: (row["source_id"], row["coder_id"], row["code_id"])
-    for (source_id, _coder_id, _code_id), group in groupby(
-        conn.execute(_MERGE_QUERY), key=key
-    ):
-        source_row = conn.execute(
-            "SELECT content_text FROM source_content WHERE source_id = ?", (source_id,)
-        ).fetchone()
-        if source_row is None:
-            raise ValueError(f"Missing source text for {source_id}")
-        source_text = source_row["content_text"]
-        current = None
-        memos = []
-        for row in group:
-            out = _export_row(row, meta_keys, meta_fieldnames, include_identity=True)
-            memo = {"annotation_id": row["annotation_id"], "memo": row["memo"]}
-            gap = out["start_offset"] - current["end_offset"] if current else None
-            if gap is not None and 0 <= gap <= 5:
-                current["end_offset"] = out["end_offset"]
-                memos.append(memo)
-            else:
-                if current is not None:
-                    current["selected_text"] = source_text[
-                        current["start_offset"]:current["end_offset"]
-                    ]
-                    current["merged_memos_json"] = json.dumps(memos, ensure_ascii=False)
-                    yield current
-                current = out
-                memos = [memo]
-        if current is not None:
-            current["selected_text"] = source_text[
-                current["start_offset"]:current["end_offset"]
-            ]
-            current["merged_memos_json"] = json.dumps(memos, ensure_ascii=False)
-            yield current
+    def group_key(row):
+        return row["source_id"], row["coder_id"], row["code_id"]
+
+    previous_source_id = None
+    for (source_id, _, _), group in groupby(conn.execute(_MERGE_QUERY), key=group_key):
+        if source_id != previous_source_id:
+            source_row = conn.execute(
+                "SELECT content_text FROM source_content WHERE source_id = ?", (source_id,)
+            ).fetchone()
+            if source_row is None:
+                raise ValueError(f"Missing source text for {source_id}")
+            source_text = source_row["content_text"]
+            previous_source_id = source_id
+        rows = (_export_row(row, meta_keys, meta_fieldnames, include_identity=True) for row in group)
+        yield from _merged_passages(rows, source_text)
 
 
 def _export_annotations_csv_in_snapshot(
@@ -190,7 +208,7 @@ def _export_annotations_csv_in_snapshot(
     # Discover all metadata keys in their original source/annotation order.
     meta_keys: list[str] = []
     seen: set[str] = set()
-    for row in conn.execute(_EXPORT_QUERY):
+    for row in conn.execute(_EXPORT_METADATA):
         raw = row["metadata_json"]
         if raw:
             for key in json.loads(raw):
@@ -229,12 +247,6 @@ def _export_annotations_csv_in_snapshot(
                     start_offset INTEGER, end_offset INTEGER,
                     coder_id TEXT, code_id TEXT, annotation_id TEXT,
                     payload TEXT NOT NULL
-                )
-            """)
-            sort_conn.execute("""
-                CREATE INDEX export_order ON export_rows (
-                    source_sort_order, source_id, start_offset, end_offset,
-                    coder_id, code_id, annotation_id
                 )
             """)
             count = 0

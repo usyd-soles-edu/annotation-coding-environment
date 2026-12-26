@@ -118,7 +118,12 @@ def test_merged_export_groups_interleaved_codes_and_coders_by_id(tmp_db, tmp_pat
         add_annotation(conn, source_id, coder, code, start, start + 1, "A B C D"[start])
 
     output = tmp_path / "merged.csv"
+    statements = []
+    conn.set_trace_callback(statements.append)
     assert export_annotations_csv(conn, output, merge_adjacent=True) == 3
+    conn.set_trace_callback(None)
+    assert sum("FROM source_content" in sql for sql in statements) == 1
+    assert sum("a.selected_text" in sql for sql in statements) == 1
     with output.open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     assert [(r["coder_name"], r["code_name"], r["start_offset"],
