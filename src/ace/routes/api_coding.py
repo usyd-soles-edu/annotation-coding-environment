@@ -299,7 +299,7 @@ def navigation_route(
     history_mode: str = Form(default="push"),
 ):
     """Record navigation and render the next source for HTMX callers."""
-    from ace.routes.pages import _global_coding_context
+    from ace.routes.pages import _coding_summary, _global_coding_context
 
     coder_id = _require_coder(request)
     if history_mode not in {"push", "none"}:
@@ -311,6 +311,9 @@ def navigation_route(
             project_path,
             coder_id,
             lambda: _global_coding_context(conn, coder_id, project_path),
+            refresh=lambda previous, changed: _coding_summary(
+                conn, coder_id, previous["total_sources"], previous, changed,
+            ),
         )
         assignments = global_context["assignments"]
         if (

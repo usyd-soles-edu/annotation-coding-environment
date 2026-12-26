@@ -138,3 +138,44 @@ def test_failed_write_rolls_back_before_reusing_connection(tmp_path, monkeypatch
     assert client.app.state.project_worker._conn is None
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("SELECT flagged FROM assignment").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("kind", ["note", "flag", "annotation"])
+def test_navigation_reuses_unaffected_summaries(tmp_path, monkeypatch, kind):
+    from ace.routes import pages
+
+    path = tmp_path / "summary.ace"
+    coder, source, code = _project(path)
+    with TestClient(create_app()) as client:
+        client.app.state.project_path, client.app.state.coder_id = str(path), coder
+
+        def navigate():
+            return client.post("/api/navigation", data={"from_index": 0, "to_index": 0},
+                               headers={"HX-Request": "true"})
+
+        assert navigate().status_code == 200
+        if kind == "note":
+            response = client.put(f"/api/source-note/{source}", data={"note_text": "Review"})
+        elif kind == "flag":
+            response = client.post("/api/code/flag")
+        else:
+            response = client.post("/api/code/apply", data={
+                "code_id": code, "source_id": source, "start_offset": 0, "end_offset": 1,
+                "selected_text": "A", "current_index": 0,
+            })
+        assert response.status_code == 200
+
+        def unexpected(*args):
+            pytest.fail("Navigation queried an unchanged part of the project")
+
+        for query, affected in (
+            ("list_codes_with_tree", "codes"), ("get_assignments_for_coder", "flag"),
+            ("source_ids_with_notes", "note"), ("get_annotation_counts_by_code", "annotation"),
+            ("get_annotation_counts_by_source", "annotation"),
+        ):
+            if affected != kind:
+                monkeypatch.setattr(pages, query, unexpected)
+        updated = navigate()
+        assert updated.status_code == 200
+        assert {"note": '"note": true', "flag": '"flagged": true',
+                "annotation": '"count": 1'}[kind] in updated.text

@@ -696,7 +696,7 @@ def test_navigation_reuses_unchanged_source_snapshot(client_with_codes):
     assert re.search(r'data-snapshot-version="([0-9a-f]{64})"', changed.text).group(1) != snapshot.group(1)
 
 
-def test_navigation_skips_global_scan_until_another_connection_commits(
+def test_navigation_refreshes_only_affected_queries_after_external_commit(
     client_with_codes, monkeypatch
 ):
     client, coder_id, _code_id, _, db_path = client_with_codes
@@ -734,8 +734,15 @@ def test_navigation_skips_global_scan_until_another_connection_commits(
         "/api/navigation", data={"from_index": 0, "to_index": 1}, headers=headers
     )
     assert third.status_code == 200
-    assert scans == 2
+    assert scans == 1
     assert '"flagged": true' in third.text
+    with sqlite3.connect(db_path) as other_runtime:
+        other_runtime.execute("UPDATE source SET display_id='Revised' WHERE display_id='S001'")
+    fourth = client.post(
+        "/api/navigation", data={"from_index": 1, "to_index": 0}, headers=headers
+    )
+    assert "Revised" in fourth.text
+    assert scans == 2
 
 
 @pytest.mark.parametrize("observer", ["navigation", "cues", "both"])

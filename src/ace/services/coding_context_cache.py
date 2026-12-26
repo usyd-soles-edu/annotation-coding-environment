@@ -40,7 +40,7 @@ class CodingContextCache:
         self._path: str | None = None
         self._file_id: tuple[int, int] | None = None
         self._observer: sqlite3.Connection | None = None
-        self._snapshot: tuple[str, int, dict] | None = None
+        self._snapshot: tuple[str, int, dict, dict | None] | None = None
         self._sentence_lock = threading.Lock()
         self._sentence_project = None
         self._sentence_units: OrderedDict[
@@ -61,28 +61,41 @@ class CodingContextCache:
         project_path: str,
         coder_id: str,
         load: Callable[[], dict],
+        refresh: Callable[[dict, set[str]], dict] | None = None,
     ) -> dict:
-        """Return a cached snapshot, rebuilding after any database commit."""
+        """Reuse unaffected queries when transactional revisions are available."""
         with self._lock:
             self._observe_project_locked(project_path)
             assert self._observer is not None
             version = self._observer.execute("PRAGMA data_version").fetchone()[0]
+            previous = None
             if self._snapshot is not None:
-                cached_coder, cached_version, cached_data = self._snapshot
+                cached_coder, cached_version, cached_data, previous = self._snapshot
                 if cached_coder == coder_id and cached_version == version:
                     return cached_data
+                if cached_coder != coder_id:
+                    previous = None
 
             # A concurrent commit during the scan could leave a mixed or stale
             # snapshot. Retry once; if writes continue, serve the fresh read
             # without retaining it as the next request's cache entry.
-            data = load()
+            current = revisions(self._observer)
+            if current and previous and refresh:
+                changed = {key for key in current if current[key] != previous[key]}
+                if changed & {"metadata", "sources"} or not changed:
+                    data = load()
+                else:
+                    data = {**cached_data, **refresh(cached_data, changed)}
+            else:
+                data = load()
             after = self._observer.execute("PRAGMA data_version").fetchone()[0]
             if after != version:
+                current = revisions(self._observer)
                 data = load()
                 version = after
                 after = self._observer.execute("PRAGMA data_version").fetchone()[0]
             if after == version:
-                self._snapshot = (coder_id, after, data)
+                self._snapshot = (coder_id, after, data, current)
             else:
                 self._snapshot = None
             return data
