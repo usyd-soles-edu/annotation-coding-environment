@@ -660,7 +660,7 @@
     window.__aceFocusIndex = idx;
     let el = sentences[idx];
     el.classList.add("ace-sentence--focused");
-    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    el.scrollIntoView({ block: "nearest", behavior: "instant" });
     _scheduleCodeCues();
   }
 
@@ -5470,7 +5470,7 @@
     // Auto-focus first sentence so keyboard works immediately
     const sentences = _getSentences();
     if (sentences.length > 0) {
-      _focusSentence(0);
+      _focusSentence(window.__aceFocusIndex >= 0 ? window.__aceFocusIndex : 0);
     }
     _focusTextPanel();
   });

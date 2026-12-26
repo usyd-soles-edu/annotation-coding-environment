@@ -496,3 +496,70 @@ def test_flag_and_navigation_responses_keep_source_consistent(
                     await browser.close()
 
         asyncio.run(exercise())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("browser_name", ["chromium", "firefox", "webkit"])
+def test_shift_arrows_select_whole_sentences(tmp_path, browser_name):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    project = tmp_path / "navigation-snapshot.ace"
+    conn = create_project(str(project), "Navigation snapshot")
+    coder_id = list_coders(conn)[0]["id"]
+    text = "One 🌏.\n\nTwo sentences. Three sentences."
+    add_source(conn, "S1", text, "row")
+    add_code(conn, "Alpha", "#1565c0")
+    conn.close()
+
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+        app.state.project_path = str(project)
+        app.state.coder_id = coder_id
+        with sync_api.sync_playwright() as playwright:
+            try:
+                browser = getattr(playwright, browser_name).launch()
+            except sync_api.Error as exc:
+                if "Executable doesn't exist" in str(exc):
+                    pytest.skip(f"Playwright {browser_name} is not installed")
+                raise
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(5000)
+
+                def serve_from_test_client(route):
+                    request = route.request
+                    url = urlsplit(request.url)
+                    path = url.path + (f"?{url.query}" if url.query else "")
+                    headers = {
+                        key: value for key, value in request.headers.items()
+                        if key.lower() not in {"host", "content-length"}
+                    }
+                    response = client.request(
+                        request.method, path, content=request.post_data_buffer, headers=headers
+                    )
+                    route.fulfill(
+                        status=response.status_code,
+                        headers=dict(response.headers),
+                        body=response.content,
+                    )
+
+                page.route("http://127.0.0.1:8080/**", serve_from_test_client)
+                page.goto("http://127.0.0.1:8080/code?index=0")
+                page.locator(".ace-ht-row--code").first.wait_for()
+                page.locator(".ace-sentence").first.click()
+                page.keyboard.press("Shift+ArrowDown")
+                page.keyboard.press("Shift+ArrowDown")
+                assert page.evaluate("window.__aceLastSelection.end") == len(text)
+                page.keyboard.press("Shift+ArrowUp")
+                with page.expect_response("**/api/code/apply"):
+                    page.keyboard.press("1")
+                expected = text.split(" Three")[0]
+                with sqlite3.connect(project) as saved:
+                    assert saved.execute(
+                        "SELECT start_offset, end_offset, selected_text FROM annotation"
+                    ).fetchall() == [(0, len(expected), expected)]
+                page.keyboard.press("Shift+ArrowUp")
+                assert page.evaluate("window.__aceLastSelection.start") == 0
+                page.keyboard.press("ArrowDown")
+                assert page.evaluate("window.__aceLastSelection") is None
+            finally:
+                browser.close()
