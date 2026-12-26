@@ -452,3 +452,11 @@ def test_undo_delete_folder_refuses_cycle_and_skips_deleted_children(project):
     ).fetchone()
     assert y_row["deleted_at"] is not None and y_row["parent_id"] is None
     assert z_row["deleted_at"] is None and z_row["parent_id"] == folder_x
+
+
+def test_history_retains_most_recent_actions(monkeypatch):
+    monkeypatch.setattr(UndoManager, "MAX_HISTORY", 2)
+    manager = UndoManager()
+    for index in range(4):
+        manager.record_add("source", str(index))
+    assert [entry.payload["annotation_id"] for entry in manager.undo_stack] == ["2", "3"]
