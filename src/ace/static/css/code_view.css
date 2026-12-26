@@ -66,6 +66,7 @@
 }
 
 .cv-header {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
@@ -189,12 +190,13 @@
 }
 
 #code-view #ace-notification-receipt {
-  position: static;
-  grid-column: 1 / -1;
-  justify-self: center;
-  min-width: 260px;
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto;
+  margin-inline: auto;
+  width: fit-content;
+  min-width: min(260px, 95%);
   min-height: 0;
-  margin-top: -4px;
+  margin-top: 0;
   padding: 6px 12px;
   border-radius: 3px;
   box-shadow: none;
@@ -760,4 +762,12 @@
     background: #fff;
     box-shadow: none;
   }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cv-body { view-transition-name: audit-content; }
+  ::view-transition-old(root) { animation: none; opacity: 0; }
+  ::view-transition-new(root) { animation: none; }
+  ::view-transition-old(audit-content),
+  ::view-transition-new(audit-content) { animation-duration: 120ms; }
 }

@@ -1343,14 +1343,42 @@
     moveCodebookCursor(row);
   }
 
-  const navAbort = { ctl: null, generation: 0 };
+  const navAbort = { ctl: null, generation: 0, codeId: null };
+  let activeTransition = null;
+  let previewTimer = null;
+  let previewRequest = null;
+
+  function stopOtherPreviews(codeId) {
+    clearTimeout(previewTimer);
+    if (previewRequest && previewRequest.id !== codeId) {
+      previewRequest.controller.abort();
+      if (dataCache.get(previewRequest.id) === previewRequest.promise) {
+        dataCache.delete(previewRequest.id);
+      }
+      previewRequest = null;
+    }
+  }
+
+  function showCodeLoading(loading) {
+    const indicator = document.getElementById("cv-load-status");
+    if (indicator) indicator.hidden = !loading;
+  }
 
   async function loadCode(codeId, opts) {
     opts = opts || {};
     const pushHistory = opts.pushHistory !== false;
     const forceReload = opts.forceReload === true;
     if (!codeId) return { cancelled: false };
+    if (!forceReload && navAbort.codeId === codeId) return { cancelled: false };
+    if (!forceReload && codeId !== data.code.id && !confirmAndDiscardMetadataEdits()) {
+      return { cancelled: true };
+    }
+    stopOtherPreviews(forceReload ? null : codeId);
+    activeTransition?.skipTransition?.();
+    activeTransition = null;
+    showCodeLoading(false);
     if (!forceReload && codeId === data.code.id) {
+      navAbort.codeId = null;
       if (navAbort.ctl) navAbort.ctl.abort();
       navAbort.generation++;
       const currentUrl = `/code/${codeId}/view`;
@@ -1363,11 +1391,14 @@
       }
       return { cancelled: false };
     }
-    if (!forceReload && !confirmAndDiscardMetadataEdits()) return { cancelled: true };
     if (navAbort.ctl) navAbort.ctl.abort();
     const controller = new AbortController();
     const generation = ++navAbort.generation;
     navAbort.ctl = controller;
+    navAbort.codeId = codeId;
+    const loadingTimer = setTimeout(() => {
+      if (isCurrent()) showCodeLoading(true);
+    }, 180);
     const isCurrent = () => generation === navAbort.generation && !controller.signal.aborted;
     let json;
     try {
@@ -1396,10 +1427,17 @@
       // Fallback: full navigate so something still works on fetch failure.
       window.location.href = `/code/${codeId}/view`;
       return { cancelled: false };
+    } finally {
+      clearTimeout(loadingTimer);
+      if (isCurrent()) {
+        if (!json) navAbort.codeId = null;
+        showCodeLoading(false);
+      }
     }
     if (!isCurrent()) return { cancelled: false };
     const commitNavigation = () => {
       if (!isCurrent()) return;
+      navAbort.codeId = null;
       renderForData(json);
       if (pushHistory) {
         history.pushState({ codeId }, "", `/code/${codeId}/view`);
@@ -1407,9 +1445,10 @@
         history.replaceState({ codeId }, "", `/code/${codeId}/view`);
       }
     };
-    const useViewTransition = opts.viewTransition !== false;
+    const useViewTransition = opts.viewTransition !== false
+      && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (useViewTransition && typeof document.startViewTransition === "function") {
-      document.startViewTransition(commitNavigation);
+      activeTransition = document.startViewTransition(commitNavigation);
     } else {
       commitNavigation();
     }
@@ -1418,6 +1457,7 @@
 
   const dataCache = new Map(); // codeId -> Promise<data | null>
   const DATA_CACHE_MAX = 8;
+  dataCache.set(data.code.id, Promise.resolve(data));
 
   function _cacheTouch(codeId) {
     // Move to most-recent position by re-inserting. Map preserves insertion order
@@ -1437,17 +1477,25 @@
   }
 
   function prefetch(codeId) {
-    if (!codeId || codeId === data.code.id) return;
+    if (navAbort.codeId === codeId) return;
+    stopOtherPreviews(navAbort.codeId || codeId);
+    if (!codeId || codeId === data.code.id || navAbort.codeId) return;
     if (dataCache.has(codeId)) { _cacheTouch(codeId); return; }
-    const p = fetch(`/api/code/${codeId}/view-data`)
-      .then((r) => r.ok ? r.json() : null)
-      .catch(() => null)
-      .then((j) => {
-        if (j === null) dataCache.delete(codeId);
-        return j;
-      });
-    dataCache.set(codeId, p);
-    _cacheEvictIfFull();
+    previewTimer = setTimeout(() => {
+      if (dataCache.has(codeId) || navAbort.codeId || codeId === data.code.id) return;
+      const controller = new AbortController();
+      const promise = fetch(`/api/code/${codeId}/view-data`, { signal: controller.signal })
+        .then((r) => r.ok ? r.json() : null)
+        .catch(() => null)
+        .then((json) => {
+          if (previewRequest?.promise === promise) previewRequest = null;
+          if (json === null && dataCache.get(codeId) === promise) dataCache.delete(codeId);
+          return json;
+        });
+      previewRequest = { id: codeId, controller, promise };
+      dataCache.set(codeId, promise);
+      _cacheEvictIfFull();
+    }, 100);
   }
 
   function requestAuditUndo(redo) {
@@ -1516,7 +1564,9 @@
           && affectedCodeIds.includes(currentCodeId)
         )
       );
-    if (shouldReloadCurrent) {
+    // A newly inserted sidebar can already be interactive before the
+    // mutation settles. Never replace a newer navigation with that refresh.
+    if (shouldReloadCurrent && (!navAbort.codeId || navAbort.codeId === currentCodeId)) {
       preserveDirtyMetadataDraftForReload();
       dataCache.delete(currentCodeId);
       const reload = loadCode(currentCodeId, {

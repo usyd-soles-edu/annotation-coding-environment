@@ -42,7 +42,7 @@ function harness(fetch, transitionCallbacks = null) {
     location.pathname = url;
   }
   const context = {
-    AbortController,
+    AbortController, setTimeout, clearTimeout,
     data: viewData("initial"),
     dataCache: new Map(),
     fetch,
@@ -52,10 +52,11 @@ function harness(fetch, transitionCallbacks = null) {
       addEventListener(name, listener) { listeners.set(name, listener); },
     },
     document: transitionCallbacks ? {
+      getElementById() { return null; },
       startViewTransition(callback) {
         transitionCallbacks.push(callback);
       },
-    } : {},
+    } : { getElementById() { return null; } },
     history: {
       pushState(_state, _title, url) { recordHistory("push", url); },
       replaceState(_state, _title, url) { recordHistory("replace", url); },
@@ -73,6 +74,19 @@ function harness(fetch, transitionCallbacks = null) {
 }
 
 async function main() {
+  // A repeated selection while the first load is pending shares that request.
+  {
+    const pending = deferred();
+    let calls = 0;
+    const h = harness(() => { calls++; return pending.promise; });
+    const first = h.context.loadCode("A");
+    const second = h.context.loadCode("A");
+    pending.resolve({ ok: true, json: async () => viewData("A") });
+    await Promise.all([first, second]);
+    assert.equal(calls, 1);
+    assert.deepEqual(h.renders, ["A"]);
+  }
+
   // A prefetched response can settle after a newer code has rendered.
   {
     const pendingA = deferred();
