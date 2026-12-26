@@ -372,7 +372,7 @@ def test_source_navigation_keeps_page_and_note_drawer(tmp_path, browser_name):
 @pytest.mark.slow
 @pytest.mark.parametrize("browser_name", ["chromium", "firefox", "webkit"])
 @pytest.mark.parametrize("flag_response_first,flag_clicks", [
-    (False, 1), (True, 1), (False, 2),
+    (False, 1), (True, 1), (False, 2), (True, 2),
 ])
 def test_flag_and_navigation_responses_keep_source_consistent(
     tmp_path, browser_name, flag_response_first, flag_clicks
@@ -425,6 +425,12 @@ def test_flag_and_navigation_responses_keep_source_consistent(
 
                     await page.route("http://127.0.0.1:8080/**", serve_from_test_client)
                     await page.goto("http://127.0.0.1:8080/code?index=0")
+                    if not flag_response_first:
+                        # Exercise the late-response safeguards independently
+                        # of the normal shared queue, as with an older client.
+                        await page.locator("#trigger-flag").evaluate(
+                            "el => el.setAttribute('hx-sync', 'this:queue all')"
+                        )
                     await page.evaluate("""clicks => {
                         window.__flagCount = 0;
                         document.addEventListener('htmx:afterRequest', event => {
@@ -439,9 +445,10 @@ def test_flag_and_navigation_responses_keep_source_consistent(
                     }""", flag_clicks)
                     await asyncio.wait_for(flag_started.wait(), timeout=5)
                     if flag_response_first:
-                        await asyncio.wait_for(navigation_started.wait(), timeout=5)
+                        assert not navigation_started.is_set()
                         release_flag.set()
-                        await page.wait_for_function("window.__flagCount === 1", timeout=5000)
+                        await asyncio.wait_for(navigation_started.wait(), timeout=5)
+                        assert await page.evaluate("window.__flagCount") == flag_clicks
                         assert "First source text." in await page.locator("#text-panel").inner_text()
                         release_navigation.set()
                     await page.wait_for_function(

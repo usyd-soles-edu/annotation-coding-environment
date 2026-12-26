@@ -101,6 +101,7 @@ rect.ace-flash-{{ code["id"] }} {
   {# Hidden HTMX triggers #}
   <div id="htmx-triggers" class="ace-hidden">
     <button id="trigger-flag"
+            hx-sync="body:queue all"
             hx-post="/api/code/flag"
             hx-target="#text-panel"
             hx-swap="outerHTML">Flag</button>

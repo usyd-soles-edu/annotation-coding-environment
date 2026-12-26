@@ -916,19 +916,20 @@
   }, true);  // capture phase — runs before the single-key handler below
 
   /* ================================================================
-   * 5. Apply code — uses parameter queue to avoid hx-sync race condition
-   *
-   * IMPORTANT: Do NOT use setAttribute("hx-vals") + htmx.trigger() on
-   * shared hidden buttons. With hx-sync="this:queue all", queued requests
-   * read hx-vals at execution time (not queue time), so rapid keypresses
-   * overwrite each other's params. Instead, push params into a queue and
-   * inject them via htmx:configRequest at request time.
+   * 5. Coding actions share the body queue. HTMX resolves its promise
+   * when queued, so restore focus only in the text panel's afterSettle.
    * ================================================================ */
 
-  // Apply/delete use htmx.ajax() directly instead of hidden trigger buttons
-  // to avoid issues with hx-sync queuing and param injection timing.
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    // An earlier queued action may have replaced the original panel.
+    const target = event.detail.target;
+    if (target?.id === "text-panel" && !target.isConnected) {
+      const panel = document.getElementById("text-panel");
+      if (panel) event.detail.target = panel;
+    }
+  });
 
-  function _applyCodeToSentence(codeId, afterApply) {
+  function _applyCodeToSentence(codeId) {
     if (_codeApplicationDisabled()) return false;
     if (!Number.isFinite(window.__aceFocusIndex) || window.__aceFocusIndex < 0) return false;
 
@@ -940,9 +941,6 @@
         sentence_index: window.__aceFocusIndex,
         current_index: window.__aceCurrentIndex,
       },
-    }).then(function () {
-      _restoreFocus();
-      if (typeof afterApply === "function") afterApply();
     });
 
     window.__aceLastCodeId = codeId;
@@ -950,7 +948,7 @@
     return request;
   }
 
-  function _applyCodeToSelection(codeId, afterApply) {
+  function _applyCodeToSelection(codeId) {
     if (_codeApplicationDisabled()) return false;
     const sel = window.__aceLastSelection;
     if (!sel) return false;
@@ -965,9 +963,6 @@
         selected_text: sel.text,
         current_index: window.__aceCurrentIndex,
       },
-    }).then(function () {
-      _restoreFocus();
-      if (typeof afterApply === "function") afterApply();
     });
 
     window.__aceLastCodeId = codeId;
@@ -988,7 +983,7 @@
         sentence_index: window.__aceFocusIndex,
         current_index: window.__aceCurrentIndex,
       },
-    }).then(_restoreFocus);
+    });
   }
 
   function _deleteAppliedAnnotation(annotationId) {
@@ -1002,7 +997,7 @@
         annotation_id: annotationId,
         current_index: window.__aceCurrentIndex || 0,
       },
-    }).then(_restoreFocus);
+    });
   }
 
   window.aceDeleteSentenceAnnotation = _deleteSentenceAnnotation;
@@ -2297,9 +2292,7 @@
    * 4xx error feedback — surface HTMX error bodies in the status bar
    * ================================================================ */
 
-  // The declarative flag button uses #coding-workspace as its HTMX sync
-  // owner, while programmatic navigation uses body. A flag response can
-  // therefore arrive after the destination source is already visible.
+  // Guard against a late flag response after the visible source has changed.
   document.addEventListener("htmx:beforeOnLoad", function (e) {
     if (e.detail?.requestConfig?.path !== "/api/code/flag") return;
     const sourceIndex = Number(e.detail.requestConfig.parameters?.source_index);
@@ -3165,9 +3158,9 @@
     // #ace-statusbar-event. No client-side status message here.
     const isSelection = !!window.__aceLastSelection;
     if (isSelection) {
-      return _applyCodeToSelection(codeId, null);
+      return _applyCodeToSelection(codeId);
     } else if (window.__aceFocusIndex >= 0) {
-      return _applyCodeToSentence(codeId, null);
+      return _applyCodeToSentence(codeId);
     } else {
       return false;
     }
