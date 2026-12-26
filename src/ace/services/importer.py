@@ -8,7 +8,7 @@ import sqlite3
 import stat
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, time, timedelta
 from pathlib import Path
 from types import MappingProxyType
@@ -21,6 +21,10 @@ from ace.services.csv_limits import (
 )
 
 _CSV_ENCODINGS = ("utf-8", "cp1252", "latin-1")
+# Keep at most eight million preview characters per manifest. Confirmation
+# checks the full fingerprint and imports the original bytes from disk.
+_FOLDER_PREVIEW_CHARS = 8000
+_FOLDER_PREVIEW_BUDGET = 8_000_000
 _TEXT_EXTENSIONS = ("*.txt", "*.md")
 
 
@@ -54,7 +58,7 @@ class _SourceCandidate:
     empty: bool = False
 
 
-def _existing_display_ids(conn: sqlite3.Connection) -> set[str]:
+def existing_display_ids(conn: sqlite3.Connection) -> set[str]:
     """Return the set of display_ids already present in the source table."""
     return {row[0] for row in conn.execute("SELECT display_id FROM source")}
 
@@ -293,6 +297,7 @@ class FolderImportEntry:
     content_text: str = ""
     fingerprint: FolderImportFingerprint | None = None
     detail: str | None = None
+    preview_truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -544,7 +549,9 @@ def build_folder_import_preview(
     folder = Path(folder)
     claimed_ids = set(existing_ids)
     entries: list[FolderImportEntry] = []
-    for path in _iter_regular_folder_files(folder):
+    paths = _iter_regular_folder_files(folder)
+    preview_limit = min(_FOLDER_PREVIEW_CHARS, _FOLDER_PREVIEW_BUDGET // max(1, len(paths)))
+    for path in paths:
         entry = _classify_folder_file(
             path,
             path.relative_to(folder).as_posix(),
@@ -552,6 +559,9 @@ def build_folder_import_preview(
         )
         if entry.category == FOLDER_CATEGORY_READY:
             claimed_ids.add(entry.display_id)
+            if len(entry.content_text) > preview_limit:
+                entry = replace(entry, content_text=entry.content_text[:preview_limit].rstrip(),
+                                preview_truncated=True)
         entries.append(entry)
     manifest = FolderImportManifest(folder=str(folder), entries=tuple(entries))
     return FolderImportPreview(manifest=manifest)
@@ -566,7 +576,7 @@ def preview_folder_import(
     Reads existing source labels to classify duplicates but performs no
     database writes and opens no import transaction.
     """
-    existing_ids = _existing_display_ids(conn)
+    existing_ids = existing_display_ids(conn)
     return build_folder_import_preview(folder, existing_ids)
 
 
@@ -798,7 +808,7 @@ def _insert_candidates(
             existing = set()
         else:
             csv_index = None
-            existing = _existing_display_ids(conn)
+            existing = existing_display_ids(conn)
         # BEGIN IMMEDIATE holds the writer lock for this entire batch, so no
         # other import can take these positions before the commit.
         next_order = _next_source_sort_order(conn)

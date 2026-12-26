@@ -309,6 +309,24 @@ def test_import_commit(client_with_project):
     assert "Start coding" in resp.text
 
 
+def test_preview_limits_long_cells_without_truncating_import(client_with_project):
+    client, tmp_path = client_with_project
+    text = "界" * 5000 + "end of original"
+    path = tmp_path / "long.csv"
+    path.write_text(f"id,text\nA,{text}\n", encoding="utf-8")
+    preview = client.post("/api/import/file", data={"path": str(path)})
+    assert "end of original" not in preview.text
+    assert "界" * 1000 + "…" in preview.text
+    result = _commit_import(client, data={"id_column": "id", "text_columns": '["text"]'})
+    assert result.status_code == 200
+    conn = open_project(tmp_path / "test.ace")
+    try:
+        source = list_sources(conn)[0]
+        assert get_source_content(conn, source["id"])["content_text"] == text
+    finally:
+        conn.close()
+
+
 def test_csv_mapping_preview_and_commit_preserve_numeric_text(client_with_project):
     client, tmp_path = client_with_project
     csv_path = tmp_path / "verbatim.csv"
@@ -1766,6 +1784,16 @@ def test_preview_file_route_returns_bounded_content(client_with_project):
     assert "truncated" in data
     assert data["truncated"] is True
     assert len(data["content"]) <= 8_000
+    manifest = client.app.state.folder_import_manifests.peek(token)
+    assert len(manifest.ready_entries[0].content_text) <= 8_000
+    result = client.post("/api/import/folder/confirm", data={"manifest_token": token})
+    assert result.status_code == 200
+    conn = open_project(tmp_path / "test.ace")
+    try:
+        source = list_sources(conn)[0]
+        assert get_source_content(conn, source["id"])["content_text"] == long_text
+    finally:
+        conn.close()
 
 
 def test_preview_file_route_short_file_not_truncated(client_with_project):

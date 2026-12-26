@@ -884,7 +884,6 @@ async def import_folder_preview_file(
     are served; any other path — including unknown or expired tokens — returns
     a 404 JSON response so the caller can show a re-preview prompt.
     """
-    from ace.routes.api_support import _folder_preview_content
 
     manifest_store = getattr(request.app.state, "folder_import_manifests", None)
     manifest = None
@@ -906,7 +905,7 @@ async def import_folder_preview_file(
             status_code=404,
         )
 
-    content, truncated = _folder_preview_content(entry.content_text)
+    content, truncated = entry.content_text, entry.preview_truncated
     return JSONResponse({"content": content, "truncated": truncated})
 
 

@@ -310,13 +310,6 @@ def _folder_preview_status_labels() -> dict[str, str]:
     }
 
 
-def _folder_preview_content(text: str, max_chars: int = 8000) -> tuple[str, bool]:
-    """Bound a reading-canvas preview without exposing a full source in attributes."""
-    if len(text) <= max_chars:
-        return text, False
-    return text[:max_chars].rstrip(), True
-
-
 def _folder_preview_outcome(ready_count: int, excluded_count: int) -> str:
     ready_unit = "file" if ready_count == 1 else "files"
     if ready_count:
@@ -365,7 +358,7 @@ def _folder_import_preview_workspace_fragment(
 
     if ready_entries:
         selected = ready_entries[0]
-        selected_content, selected_truncated = _folder_preview_content(selected.content_text)
+        selected_content, selected_truncated = selected.content_text, selected.preview_truncated
         ready_rows = []
         for index, entry in enumerate(ready_entries):
             kind_label = _folder_file_kind_label(entry.relative_path)
@@ -769,9 +762,14 @@ def _default_import_columns(rows: list[dict], columns: list[str]) -> tuple[str, 
     return id_col, text_cols
 
 
+def _preview_value(value: object) -> str:
+    """Only shorten the displayed sample. Imports read the original staged file."""
+    text = "" if value is None else str(value)
+    return text if len(text) <= 1000 else text[:1000] + "…"
+
+
 def _row_value(row: dict, col: str) -> str:
-    value = row.get(col)
-    return "" if value is None else str(value)
+    return _preview_value(row.get(col))
 
 
 def _build_import_mapping_fragment(
@@ -808,7 +806,7 @@ def _build_import_mapping_fragment(
         selected = " selected" if col == id_col else ""
         id_options.append(f'<option value="{esc_col}"{selected}>{esc_col}</option>')
 
-    examples = [f"<code>{html.escape(label)}</code>" for label in example_labels]
+    examples = [f"<code>{html.escape(_preview_value(label))}</code>" for label in example_labels]
     examples_html = "".join(examples) or "<code>No labels yet</code>"
 
     column_rows = []
