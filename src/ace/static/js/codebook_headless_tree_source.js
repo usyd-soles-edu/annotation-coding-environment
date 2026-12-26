@@ -15,6 +15,8 @@ import {
   let tree = null;
   let items = {};
   let renderQueued = false;
+  let renderedShortcuts = [];
+  let reuseRows = false;
   let focusRenderQueued = false;
   let renderedFocusedId = "";
   let renderedParentById = new Map();
@@ -164,20 +166,19 @@ import {
     return SINGLE_KEY_LABELS[index] || "";
   }
 
-  function itemMatchesSearch(id) {
-    if (!searchText) return true;
-    const item = itemData(id);
-    if (!item) return false;
-    if ((item.name || "").toLowerCase().includes(searchText)) return true;
-    return childrenOf(id).some(itemMatchesSearch);
-  }
-
   function visibleTreeItems() {
     const current = tree.getItems();
     if (!searchText || chordHighlightActive) return current;
-    return current.filter(function (item) {
-      return itemMatchesSearch(item.getId());
-    });
+    const matches = new Map();
+    function matchesSearch(id) {
+      if (matches.has(id)) return matches.get(id);
+      const item = itemData(id);
+      const match = !!item && ((item.name || "").toLowerCase().includes(searchText)
+        || childrenOf(id).some(matchesSearch));
+      matches.set(id, match);
+      return match;
+    }
+    return current.filter(item => matchesSearch(item.getId()));
   }
 
   function folderAboveItem(visible, index) {
@@ -207,10 +208,12 @@ import {
     if (position < 0 || codeApplicationDisabled() || !tree ||
         initializedGeneration !== initGeneration ||
         mountedElement !== document.getElementById("ace-headless-tree-mount")) return null;
-    const codes = visibleCodeItems().filter(function (item) {
-      return !item.getItemData().chord;
-    });
-    return { codeId: codes[position]?.getId() || null, availableCount: codes.length };
+    // Use the same ranking that painted the keycaps. During a queued
+    // redraw, resolve against the new state instead of the old labels.
+    const codes = renderQueued
+      ? visibleCodeItems().filter(item => !item.getItemData().chord).map(item => item.getId())
+      : renderedShortcuts;
+    return { codeId: codes[position] || null, availableCount: codes.length };
   }
 
   function lookupChord(chord) {
@@ -373,12 +376,17 @@ import {
     }
   }
 
-  function scheduleRender() {
-    if (renderQueued) return;
+  function scheduleRender(reason) {
+    const canReuse = reason === "filter" || reason === "toggle";
+    if (renderQueued) {
+      reuseRows = reuseRows && canReuse;
+      return;
+    }
+    reuseRows = canReuse;
     renderQueued = true;
     queueMicrotask(function () {
       renderQueued = false;
-      renderTree();
+      renderTree(reuseRows);
     });
   }
 
@@ -1155,6 +1163,15 @@ import {
     else row.removeAttribute("aria-current");
   }
 
+  function updateShortcut(row, data, label) {
+    const chip = row.querySelector(".ace-ht-chip");
+    if (chip.textContent === label) return;
+    chip.textContent = label;
+    chip.title = label ? `Press ${label} or Enter to apply ${data.name}` : `Apply ${data.name}`;
+    row.setAttribute("aria-keyshortcuts", label
+      ? `${label} Shift+F10 ContextMenu` : "Shift+F10 ContextMenu");
+  }
+
   function rowForItem(item, context) {
     const data = item.getItemData();
     const singleKeyLabel = data.kind === "code" && !data.chord && !codeApplicationDisabled()
@@ -1289,7 +1306,7 @@ import {
         event.stopPropagation();
         if (item.isExpanded()) item.collapse();
         else item.expand();
-        scheduleRender();
+        scheduleRender("toggle");
         return;
       }
       if (
@@ -1408,7 +1425,7 @@ import {
         item.setFocused();
         if (item.isExpanded()) item.collapse();
         else item.expand();
-        scheduleRender();
+        scheduleRender("toggle");
       });
     }
     row.append(toggle);
@@ -1556,7 +1573,7 @@ import {
     return row;
   }
 
-  function renderTree() {
+  function renderTree(canReuse = false, keepPageFocus = false) {
     const mount = document.getElementById("ace-headless-tree-mount");
     if (!mount || !tree) return;
     if (!tree.getRenamingItem?.()) {
@@ -1571,7 +1588,7 @@ import {
           needsRebuild = true;
         }
       }
-      if (needsRebuild) tree.rebuildTree();
+      if (needsRebuild) { canReuse = false; tree.rebuildTree(); }
     }
 
     const visibleItems = visibleTreeItems();
@@ -1588,7 +1605,29 @@ import {
       currentCodeId: codebookMutationContext().currentCodeId,
       focusedAncestors: ancestorIdsFor(focusedId, parents),
     };
-    const rows = visibleItems.map(function (item) { return rowForItem(item, context); });
+    renderedShortcuts = Array.from(codeRanks.keys());
+    // Search and expansion change visible membership. Keep existing handlers
+    // except on folders whose expansion state (including ARIA props) changed.
+    const previous = new Map();
+    if (canReuse && !tree.getRenamingItem?.() && !mount.querySelector(".ace-ht-rename")) {
+      for (const row of mount.querySelectorAll(".ace-ht-row")) {
+        previous.set(row.dataset.itemId, row);
+      }
+    }
+    const rows = visibleItems.map(function (item) {
+      const row = previous.get(item.getId());
+      if (!row || (item.isFolder() &&
+          row.getAttribute("aria-expanded") !== String(item.isExpanded()))) {
+        return rowForItem(item, context);
+      }
+      row.tabIndex = item.getId() === focusedId ? 0 : -1;
+      row.classList.toggle("ace-ht-row--path-parent", context.focusedAncestors.has(item.getId()));
+      const data = item.getItemData();
+      if (data.kind === "code" && !data.chord && !codeApplicationDisabled()) {
+        updateShortcut(row, data, keyLabel(codeRanks.get(item.getId())));
+      }
+      return row;
+    });
     mount.replaceChildren(...rows);
     syncChordMatches();
     if (codeCueIds.size) syncCodeCueRows();
@@ -1607,7 +1646,7 @@ import {
       clearCodebookActiveState();
       return;
     }
-    if (!tree.getRenamingItem?.() && (!active || active === document.body || mount.contains(active))) {
+    if (!keepPageFocus && !tree.getRenamingItem?.() && (!active || active === document.body || mount.contains(active))) {
       tree.getFocusedItem()?.getElement()?.focus({ preventScroll: true });
     }
   }
@@ -1725,7 +1764,7 @@ import {
       onDrop: handleDrop,
       // The server's sidebar response supplies the saved name. Applying it
       // here would leave a rejected rename visible as though it had saved.
-      setExpandedItems: scheduleRender,
+      setExpandedItems: () => scheduleRender("toggle"),
       setFocusedItem: scheduleFocusRender,
       setRenamingItem: scheduleRender,
       setRenamingValue: function () {},
@@ -1814,7 +1853,7 @@ import {
       const item = itemForElement(element);
       if (item?.isFolder?.()) {
         item.expand();
-        scheduleRender();
+        scheduleRender("toggle");
       }
     }
 
@@ -1822,7 +1861,7 @@ import {
       const item = itemForElement(element);
       if (item?.isFolder?.()) {
         item.collapse();
-        scheduleRender();
+        scheduleRender("toggle");
       }
     }
 
@@ -2149,10 +2188,16 @@ import {
       if (restore.zone === "search") search.focus({ preventScroll: true });
     }
     try {
-      setStatus(mutationStatusText() || "Loading");
-      const response = await fetch("/api/codes/tree", { headers: { Accept: "application/json" } });
-      if (!response.ok) throw new Error(`status ${response.status}`);
-      const payload = await response.json();
+      let payload;
+      if (mount.dataset.treePayload) {
+        payload = JSON.parse(mount.dataset.treePayload);
+        delete mount.dataset.treePayload;
+      } else {
+        setStatus(mutationStatusText() || "Loading");
+        const response = await fetch("/api/codes/tree", { headers: { Accept: "application/json" } });
+        if (!response.ok) throw new Error(`status ${response.status}`);
+        payload = await response.json();
+      }
       if (generation !== initGeneration || mount !== document.getElementById("ace-headless-tree-mount")) {
         return;
       }
@@ -2168,7 +2213,8 @@ import {
       tree.setMounted(true);
       tree.rebuildTree();
       initializedGeneration = generation;
-      renderTree();
+      const keepPageFocus = isAuditMode() && !entryFocusId && restore?.zone !== "tree";
+      renderTree(false, keepPageFocus);
       if (entryFocusId) {
         rowByItemId(entryFocusId)?.scrollIntoView({ block: "nearest" });
         try { sessionStorage.removeItem("cv-restore-codebook-focus"); } catch (_) {}
@@ -2222,8 +2268,10 @@ import {
     }
   }, true);
 
-  document.addEventListener("htmx:beforeSwap", function () {
+  document.addEventListener("htmx:beforeSwap", function (event) {
     if (!mountedElement?.isConnected) return;
+    if (event.detail?.target?.id !== "code-sidebar" &&
+        !event.detail?.xhr?.responseText?.includes('id="code-sidebar"')) return;
     const active = document.activeElement;
     const search = document.getElementById("code-search-input");
     const focusedRow = active?.closest?.(".ace-ht-row") || controller.getActiveTreeItem();
@@ -2343,7 +2391,7 @@ import {
     const value = event.target.value || "";
     searchRaw = value.trim();
     searchText = searchRaw.toLowerCase();
-    scheduleRender();
+    scheduleRender("filter");
   }, true);
 
   document.addEventListener("keydown", handleSearchKeydown, true);

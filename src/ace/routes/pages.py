@@ -489,6 +489,8 @@ def code_view_page(request: Request, code_id: str):
     finally:
         db_gen.close()
 
+    from ace.routes.api_support import _codebook_tree_payload
+
     project_file_stem = Path(project_path).stem
 
     templates = request.app.state.templates
@@ -497,6 +499,7 @@ def code_view_page(request: Request, code_id: str):
         "code_view.html",
         {
             "code_view_data": data,
+            "sidebar_payload": _codebook_tree_payload(tree_codes, code_counts_by_id),
             "tree_codes": tree_codes,
             "code_counts_by_id": code_counts_by_id,
             "project_file_stem": project_file_stem,

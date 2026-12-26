@@ -68,7 +68,10 @@ def test_audit_codebook_focus_survives_zone_changes(tmp_path, engine):
                             && focused?.getId() === id;
                     }""", arg=code_id)
 
-                assert_tree_focus(alpha_id)
+                assert not page.evaluate("document.activeElement.closest('.ace-ht-row') !== null")
+                assert not page.evaluate(
+                    "performance.getEntriesByType('resource').some(r => r.name.endsWith('/api/codes/tree'))"
+                )
                 beta.click()
                 page.wait_for_function(
                     "id => document.getElementById('code-view')?.dataset.codeId === id",

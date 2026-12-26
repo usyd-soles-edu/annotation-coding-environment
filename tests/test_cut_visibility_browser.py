@@ -87,11 +87,12 @@ def test_cut_item_survives_collapsed_folder_refresh(tmp_path, engine):
 
                 def refresh_sidebar(name):
                     old_mount = page.locator("#ace-headless-tree-mount").element_handle()
-                    with page.expect_response("**/api/codes/tree"):
+                    with page.expect_response("**/api/codes/folder") as saved:
                         page.evaluate("""name => htmx.ajax('POST', '/api/codes/folder', {
                             target: '#text-panel', swap: 'outerHTML',
                             values: {name, current_index: 0}
                         })""", name)
+                    assert "data-tree-payload" in saved.value.text()
                     page.wait_for_function(
                         "old => document.getElementById('ace-headless-tree-mount') !== old",
                         arg=old_mount,

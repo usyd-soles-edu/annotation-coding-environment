@@ -35,8 +35,6 @@ from ace.routes.api_support import (
     _project_db,
     _request_codebook_mode,
     _render_codebook_mutation_response,
-    _render_code_sidebar,
-    _render_full_coding_oob,
     _require_coder,
     _scope_ordering,
     _with_headers,
@@ -126,12 +124,12 @@ def create_code(
         except sqlite3.IntegrityError:
             return _oob_status(f"A code named '{name}' already exists.")
         _get_undo_manager(request).record_code_add(new_code_id)
-        content = _render_code_sidebar(request, conn, coder_id, current_index)
         return _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
+            sidebar_only=True,
             mode=codebook_mode,
             current_code_id=current_code_id or new_code_id,
             headers=(
@@ -170,12 +168,11 @@ def create_folder_route(
         except sqlite3.IntegrityError:
             return _oob_status(f"A folder named '{name}' already exists.")
         _get_undo_manager(request).record_create_folder(folder_id)
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
         return _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id,
             status_html=_oob_announce(f"Created folder {name}"),
@@ -267,7 +264,6 @@ def set_code_parent_route(
             response = _oob_status("Saved", "ok")
             response.headers["HX-Reswap"] = "none"
             return response
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
         status_html = ""
         if _request_codebook_mode(request, explicit=codebook_mode) == "audit":
             status_html = _oob_status("Saved code folder.", "ok").body.decode()
@@ -277,7 +273,7 @@ def set_code_parent_route(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id,
             affected_code_ids=[code_id],
@@ -364,7 +360,6 @@ def indent_promote_route(
             (above_code_id, code_id),
         ).fetchall()
         names = {r["id"]: r["name"] for r in name_rows}
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
         status_html = _oob_announce(
             f"Created folder containing {names.get(above_code_id, '?')} and {names.get(code_id, '?')}"
         )
@@ -372,7 +367,7 @@ def indent_promote_route(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id,
             affected_code_ids=[above_code_id, code_id],
@@ -456,12 +451,11 @@ def cut_paste_route(
             prev_source_ordering=prev_source_ordering,
             prev_dest_ordering=prev_dest_ordering,
         )
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
         return _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id,
             affected_code_ids=[code_id],
@@ -546,12 +540,11 @@ def reorder_in_scope_route(
             response = _oob_status("Saved", "ok")
             response.headers["HX-Reswap"] = "none"
             return response
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
         return _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id,
             headers={"HX-Reswap": "none"},
@@ -601,12 +594,12 @@ def reorder_codes_route(
         # with no-op entries — making one user drag take two undo presses.
         if prev != new:
             _get_undo_manager(request).record_code_reorder(prev, new)
-        content = _render_code_sidebar(request, conn, coder_id, current_index)
         return _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
+            sidebar_only=True,
             mode=codebook_mode,
             current_code_id=current_code_id,
             affected_code_ids=ids_list,
@@ -657,12 +650,12 @@ def import_codebook(
             status = f"Imported {imported_count} of {selected_count} selected codes"
         else:
             status = f"Imported {imported_count} code{'s' if imported_count != 1 else ''}"
-        content = _render_code_sidebar(request, conn, coder_id, current_index)
         response = _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
+            sidebar_only=True,
             mode=codebook_mode,
             current_code_id=current_code_id,
             affected_code_ids=imported.code_ids,
@@ -735,12 +728,11 @@ def convert_code_to_folder_route(
                 audit_reload = False
             else:
                 audit_reload = bool(current_code_id)
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
         return _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id,
             affected_code_ids=affected_code_ids,
@@ -841,7 +833,6 @@ def _update_code(request, code_id, name, colour, definition, current_index,
                 kwargs["definition"],
             )
 
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
         status_html = ""
         if _request_codebook_mode(request, explicit=codebook_mode) == "audit" and kwargs:
             status_html = _oob_status("Saved code details.", "ok").body.decode()
@@ -849,7 +840,7 @@ def _update_code(request, code_id, name, colour, definition, current_index,
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id or code_id,
             affected_code_ids=[code_id],
@@ -923,13 +914,12 @@ def delete_code_route(
                 prev_sort_order=prev["sort_order"],
                 children_lifted_ids=affected_children,
             )
-        content = _render_full_coding_oob(request, conn, coder_id, current_index)
 
         return _render_codebook_mutation_response(
             request,
             conn,
             coder_id,
-            coding_content=content,
+            current_index=current_index,
             mode=codebook_mode,
             current_code_id=current_code_id,
             affected_code_ids=[code_id],
