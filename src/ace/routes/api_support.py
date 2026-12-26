@@ -1851,6 +1851,8 @@ def _codebook_import_payload(
     group_column: str | None,
     definition_column: str | None,
     colour_column: str | None,
+    *,
+    parsed: tuple[list[str], list[dict]] | None = None,
 ) -> dict:
     from ace.models.codebook import preview_codebook_csv_ledger
 
@@ -1885,6 +1887,7 @@ def _codebook_import_payload(
         group_column=group_column,
         definition_column=definition_column,
         colour_column=colour_column,
+        parsed=parsed,
     )
     codes_for_import = ledger["importable"]
     new_count = ledger["counts"]["new"]

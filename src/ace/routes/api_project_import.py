@@ -948,7 +948,7 @@ async def import_codebook_preview_path(
     current_code_id: str | None = Form(default=None),
 ):
     """Preview a codebook CSV from a local file path (native file picker flow)."""
-    from ace.models.codebook import inspect_codebook_csv
+    from ace.models.codebook import _detect_codebook_columns, _read_codebook_csv
 
     coder_id = _require_coder(request)
 
@@ -958,9 +958,9 @@ async def import_codebook_preview_path(
 
     try:
         with _project_db(request) as conn:
-            inspection = inspect_codebook_csv(file_path)
-            columns = inspection["columns"]
-            detected = inspection["detected"]
+            parsed = _read_codebook_csv(file_path)
+            columns = parsed[0]
+            detected = _detect_codebook_columns(columns)
             payload = _codebook_import_payload(
                 conn,
                 file_path,
@@ -968,6 +968,7 @@ async def import_codebook_preview_path(
                 detected.get("group"),
                 detected.get("definition"),
                 detected.get("colour"),
+                parsed=parsed,
             )
     except ValueError as exc:
         return _oob_status(str(exc))

@@ -319,8 +319,18 @@ def test_coding_sidebar_declares_coding_mode(client_with_codes):
 
 
 def test_codebook_import_preview_uses_ledger_dialog(
-    client_with_sources_no_codes, tmp_path
+    client_with_sources_no_codes, tmp_path, monkeypatch
 ):
+    import ace.models.codebook as codebook
+
+    reads = []
+    original = codebook._read_codebook_csv
+
+    def counted_read(path, **kwargs):
+        reads.append(path)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(codebook, "_read_codebook_csv", counted_read)
     csv_path = tmp_path / "codebook.csv"
     csv_path.write_text(
         "Code Label,Theme,Dictionary Definition,Colour\n"
@@ -333,6 +343,7 @@ def test_codebook_import_preview_uses_ledger_dialog(
     )
 
     assert resp.status_code == 200
+    assert reads == [csv_path]
     assert "ace-codebook-import-dialog" in resp.text
     assert "ace-codebook-import-ledger" in resp.text
     assert "Import codebook" in resp.text
