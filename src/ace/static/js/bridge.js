@@ -2720,6 +2720,7 @@
       popover.appendChild(swatch);
     });
 
+    popover.style.visibility = "hidden";
     document.body.appendChild(popover);
     _activeColourPopover = popover;
     _colourPopoverInvoker = invoker || row;
@@ -2733,6 +2734,7 @@
     top = Math.max(8, Math.min(top, window.innerHeight - popoverHeight - 8));
     popover.style.left = `${left}px`;
     popover.style.top = `${top}px`;
+    popover.style.visibility = "";
     popover.querySelector("button")?.focus();
 
     setTimeout(function () {
@@ -3101,7 +3103,7 @@
       });
       menu.appendChild(btn);
     });
-    _focusMenuItem(menu, 0);
+    if (!menu.style.visibility) _focusMenuItem(menu, 0);
   }
 
   function _renderContextMenu(items, x, y, invoker) {
@@ -3111,6 +3113,7 @@
     menu.className = "ace-context-menu";
     menu.setAttribute("role", "menu");
     menu.setAttribute("aria-label", "Codebook actions");
+    menu.style.visibility = "hidden";
     document.body.appendChild(menu);
     _activeCodeMenu = menu;
     document.addEventListener("keydown", _onMenuKeydown, true);
@@ -3125,6 +3128,8 @@
     const top = y + mh > window.innerHeight ? Math.max(0, y - mh) : y;
     menu.style.left = left + "px";
     menu.style.top = top + "px";
+    menu.style.visibility = "";
+    _focusMenuItem(menu, 0);
 
     setTimeout(function () {
       if (_activeCodeMenu !== menu) return;
