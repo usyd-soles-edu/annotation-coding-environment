@@ -31,7 +31,7 @@
   let lastReviewFocus = null;
   let pendingMetadataSave = null;
   let inFlightMetadataSave = null;
-  let queuedMetadataSave = null;
+  const metadataQueue = [];
   let metadataRequestSequence = 0;
   let codeViewMode = "review";
 
@@ -167,7 +167,7 @@
     if (!editorHasDirtyValues()) return true;
     if (!confirmDiscardMetadataEdits()) return false;
     pendingMetadataSave = null;
-    queuedMetadataSave = null;
+    metadataQueue.length = 0;
     populateCodeEditor();
     return true;
   }
@@ -277,6 +277,7 @@
         }
       : null;
 
+    if (!sameCodeReload) clearMetadataError();
     renderFolderOptions();
     if (!codeNameInput || !codeFolderSelect || !codeDefinitionTextarea || !data?.code) {
       pendingMetadataSave = null;
@@ -420,8 +421,19 @@
     return true;
   }
 
+  function setMetadataBusy(busy) {
+    const button = editPanelEl?.querySelector(".cv-save-button");
+    if (!button) return;
+    button.disabled = busy
+      && codeNameInput.value === submittedValue("name", data.code.name)
+      && codeDefinitionTextarea.value === submittedValue("definition", data.code.definition);
+    button.textContent = busy ? "Saving…" : "Save changes";
+    editPanelEl.setAttribute("aria-busy", String(busy));
+  }
+
   function startMetadataSave(envelope) {
     inFlightMetadataSave = envelope;
+    setMetadataBusy(true);
     pendingMetadataSave = envelope;
     const requestValues = {
       codebook_mode: "audit",
@@ -429,12 +441,17 @@
       request_id: envelope.requestId,
       ...envelope.values,
     };
+    function onTransportError() {
+      if (!inFlightMetadataSave || inFlightMetadataSave.requestId !== envelope.requestId) return;
+      showMetadataError("Code details could not be saved. Try again.", envelope, true);
+      finishMetadataSave(envelope.requestId, false);
+    }
     if (window.htmx?.ajax) {
       window.htmx.ajax("PUT", envelope.path, {
         target: "#code-sidebar",
         swap: "none",
         values: requestValues,
-      });
+      })?.catch(onTransportError);
       return;
     }
     const headers = { "Content-Type": "application/x-www-form-urlencoded" };
@@ -446,18 +463,15 @@
     }).then((response) => {
       if (response.status === 409 && response.headers.get("X-Ace-Tab-Displaced") === "1") {
         inFlightMetadataSave = null;
-        queuedMetadataSave = null;
+        metadataQueue.length = 0;
         pendingMetadataSave = null;
+        setMetadataBusy(false);
         window.__aceMarkTabDisplaced?.();
         return;
       }
       if (!response.ok) throw new Error(`status ${response.status}`);
       finishMetadataSave(envelope.requestId, true);
-    }).catch(() => {
-      if (!inFlightMetadataSave || inFlightMetadataSave.requestId !== envelope.requestId) return;
-      showMetadataError("Code details could not be saved. Try again.", envelope, true);
-      finishMetadataSave(envelope.requestId, false);
-    });
+    }).catch(onTransportError);
   }
 
   function queueMetadataSave(path, values, savedKeys) {
@@ -470,7 +484,19 @@
     envelope.path = path;
     envelope.values = { ...values };
     if (inFlightMetadataSave) {
-      queuedMetadataSave = envelope;
+      // Folder moves and text edits use different endpoints. Only combine
+      // adjacent saves to the same endpoint, keeping the latest value per field.
+      const last = metadataQueue.at(-1);
+      if (last?.path === path) {
+        envelope.values = { ...last.values, ...envelope.values };
+        envelope.savedKeys = new Set([...last.savedKeys, ...envelope.savedKeys]);
+        for (const key of last.savedKeys) {
+          if (!savedKeys.includes(key)) envelope.submitted[key] = last.submitted[key];
+        }
+        metadataQueue.pop();
+      }
+      metadataQueue.push(envelope);
+      setMetadataBusy(true);
       return;
     }
     startMetadataSave(envelope);
@@ -480,10 +506,12 @@
     if (!inFlightMetadataSave || inFlightMetadataSave.requestId !== requestId) return;
     const completed = inFlightMetadataSave;
     inFlightMetadataSave = null;
-    if (succeeded) clearMetadataError();
-    else if (!queuedMetadataSave) pendingMetadataSave = completed;
-    const next = queuedMetadataSave;
-    queuedMetadataSave = null;
+    if (succeeded && completed.savedKeys.has("name") && completed.codeId === data?.code?.id) {
+      clearMetadataError();
+    }
+    if (!succeeded && !metadataQueue.length) pendingMetadataSave = completed;
+    const next = metadataQueue.shift();
+    if (!next) setMetadataBusy(false);
     if (next) {
       pendingMetadataSave = next;
       startMetadataSave(next);
@@ -497,17 +525,26 @@
     queueMetadataSave(`/api/codes/${data.code.id}`, values, savedKeys);
   }
 
+  // A user can revert an edit before the first response updates data.code.
+  // Compare against the last submitted value, including queued requests.
+  function submittedValue(key, baseline) {
+    for (const save of [...metadataQueue].reverse().concat(inFlightMetadataSave)) {
+      if (save?.codeId === data.code.id && save.savedKeys.has(key)) return save.submitted[key];
+    }
+    return baseline || "";
+  }
+
   function submitChangedCodeDetails() {
     if (!codeNameInput || !codeDefinitionTextarea || !data?.code) return false;
     const values = {};
     const savedKeys = [];
     const nextName = codeNameInput.value;
     const nextDefinition = codeDefinitionTextarea.value;
-    if (nextName !== (data.code.name || "")) {
+    if (nextName !== submittedValue("name", data.code.name)) {
       values.name = nextName;
       savedKeys.push("name");
     }
-    if (nextDefinition !== (data.code.definition || "")) {
+    if (nextDefinition !== submittedValue("definition", data.code.definition)) {
       values.definition = nextDefinition;
       savedKeys.push("definition");
     }
@@ -561,8 +598,9 @@
       detail.xhr.getResponseHeader("X-Ace-Tab-Displaced") === "1"
     ) {
       inFlightMetadataSave = null;
-      queuedMetadataSave = null;
+      metadataQueue.length = 0;
       pendingMetadataSave = null;
+      setMetadataBusy(false);
       window.__aceMarkTabDisplaced?.();
       return;
     }
@@ -1255,6 +1293,10 @@
     });
   }
   if (editPanelEl) {
+    editPanelEl.addEventListener("input", () => {
+      // Allow a new edit to be submitted while the previous save drains.
+      if (inFlightMetadataSave) editPanelEl.querySelector(".cv-save-button").disabled = false;
+    });
     editPanelEl.addEventListener("submit", (evt) => {
       evt.preventDefault();
       submitChangedCodeDetails();
