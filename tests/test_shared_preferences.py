@@ -85,3 +85,25 @@ def test_preference_routes_are_private_and_shared_between_runtime_ports(tmp_path
         assert a.post(endpoint, json={
             "action": "set", "key": "ace-grid-height", "value": "20vh",
         }).status_code == 422
+
+
+def test_shared_stores_skip_setup_on_reads_and_recover_after_removal(tmp_path):
+    from ace.services.shared_recent_project import SharedRecentProjectStore
+    from ace.services.shared_source_position import SharedSourcePositionStore
+
+    runtime = tmp_path / "runtime.json"
+    preferences = SharedPreferencesStore(runtime)
+    recent = SharedRecentProjectStore(runtime)
+    positions = SharedSourcePositionStore(runtime)
+    for store, read in (
+        (preferences, preferences.snapshot),
+        (recent, recent.snapshot),
+        (positions, lambda: positions.read("project")),
+    ):
+        with patch.object(store, "_setup", wraps=store._setup) as setup:
+            baseline = read()
+            assert read() == baseline
+            assert setup.call_count == 1
+            store.path.unlink()
+            assert read() == baseline
+            assert setup.call_count == 2

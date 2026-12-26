@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 import sqlite3
@@ -10,8 +11,9 @@ from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, Requ
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from ace.db.connection import open_project
-from ace.models.assignment import get_assignments_for_coder
+from ace.db.schema import ACE_APPLICATION_ID, SCHEMA_VERSION
+from ace.db.uri import existing_database_uri
+from ace.models.assignment import get_source_id_at_index
 from ace.models.project import get_project
 from ace.services.browser_runtime import BrowserSessionTracker
 from ace.services.shared_recent_project import SharedRecentProjectStore
@@ -172,10 +174,18 @@ def change_source_position(request: Request, change: SourcePositionChange):
     if not project_path or not coder_id:
         raise HTTPException(status_code=409, detail="No project is open")
     try:
-        conn = open_project(project_path)
+        # A position update must never migrate or modify the project file.
+        conn = sqlite3.connect(existing_database_uri(Path(project_path), readonly=True), uri=True)
+        conn.row_factory = sqlite3.Row
         try:
+            conn.execute("BEGIN")
+            if (conn.execute("PRAGMA application_id").fetchone()[0] != ACE_APPLICATION_ID
+                    or conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
+                raise ValueError("Project changed")
             project = get_project(conn)
-            assignments = get_assignments_for_coder(conn, coder_id)
+            if project is None:
+                raise ValueError("Missing project")
+            source_id = get_source_id_at_index(conn, coder_id, change.source_index)
         finally:
             conn.close()
     except (OSError, sqlite3.Error, ValueError):
@@ -183,11 +193,11 @@ def change_source_position(request: Request, change: SourcePositionChange):
 
     if change.project_key != position_key(project_path, project["id"], coder_id):
         raise HTTPException(status_code=409, detail="Project changed")
-    if change.source_index >= len(assignments):
+    if source_id is None:
         raise HTTPException(status_code=400, detail="Source index is out of range")
     try:
         result = store.set(
-            change.project_key, assignments[change.source_index]["source_id"],
+            change.project_key, source_id,
             migrate=change.migrate,
         )
     except (OSError, sqlite3.Error, ValueError):
