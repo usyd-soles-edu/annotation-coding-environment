@@ -1,7 +1,11 @@
 import sqlite3
+from contextlib import closing, contextmanager
+
 import pytest
+
 from ace.db.connection import create_project, open_project, checkpoint_and_close
 from ace.db.migrations import NewerSchemaVersionError
+from ace.db.revisions import revisions
 from ace.db.schema import ACE_APPLICATION_ID, SCHEMA_VERSION
 
 
@@ -103,6 +107,67 @@ def test_open_project_uses_wal_mode(tmp_db):
     row = conn.execute("PRAGMA journal_mode").fetchone()
     assert row[0] == "wal"
     conn.close()
+
+
+@contextmanager
+def _without_write_access(tmp_db, monkeypatch, mode):
+    with closing(sqlite3.connect(tmp_db)) as writer, monkeypatch.context() as patch:
+        if mode == "busy":
+            writer.execute("BEGIN IMMEDIATE")
+        # Use SQLite's read-only mode so the test also works under privileged users.
+        uri = tmp_db.as_uri() + ("?mode=ro" if mode == "readonly" else "?mode=rw")
+        connect = sqlite3.connect
+        patch.setattr(sqlite3, "connect", lambda path: connect(uri, uri=True, timeout=0.1))
+        yield
+
+
+@pytest.mark.parametrize("mode", ["readonly", "busy"])
+def test_optional_setup_can_wait_until_a_writable_open(tmp_db, monkeypatch, mode):
+    with closing(create_project(tmp_db, "Existing")) as db:
+        db.execute("DROP INDEX idx_source_order")
+        db.execute("DROP TRIGGER ace_track_source_update")
+
+    with _without_write_access(tmp_db, monkeypatch, mode):
+        with closing(open_project(tmp_db)) as db:
+            assert db.execute("SELECT name FROM project").fetchone()[0] == "Existing"
+            assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            assert not db.in_transaction
+            assert revisions(db) is None
+
+    with closing(open_project(tmp_db)) as db:
+        assert revisions(db) is not None
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='idx_source_order'").fetchone()
+
+
+@pytest.mark.parametrize("mode", ["readonly", "busy"])
+def test_required_migration_cannot_be_deferred(tmp_db, monkeypatch, mode):
+    with closing(create_project(tmp_db, "Old project")) as db:
+        db.execute("PRAGMA user_version = 11")
+
+    with _without_write_access(tmp_db, monkeypatch, mode):
+        with pytest.raises(sqlite3.OperationalError) as failure:
+            open_project(tmp_db)
+        expected = sqlite3.SQLITE_READONLY if mode == "readonly" else sqlite3.SQLITE_BUSY
+        assert failure.value.sqlite_errorcode & 0xff == expected
+
+    with closing(sqlite3.connect(tmp_db)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 11
+    with closing(open_project(tmp_db)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_optional_setup_does_not_hide_unexpected_errors(tmp_db, monkeypatch):
+    create_project(tmp_db, "Existing").close()
+
+    def broken_setup(conn):
+        conn.execute("CREATE INDEX partial_index ON project(name)")
+        conn.execute("CREATE INDEX invalid_index ON missing_table(id)")
+
+    monkeypatch.setattr("ace.db.connection.ensure_lookup_indexes", broken_setup)
+    with pytest.raises(sqlite3.OperationalError, match="missing_table"):
+        open_project(tmp_db)
+    with closing(sqlite3.connect(tmp_db)) as db:
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='partial_index'").fetchone() is None
 
 
 def test_create_project_creates_default_coder(tmp_path):

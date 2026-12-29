@@ -1,5 +1,6 @@
 """Connection manager for ACE project files."""
 
+import logging
 import os
 import sqlite3
 import uuid
@@ -9,6 +10,8 @@ from pathlib import Path
 from ace.db.migrations import NewerSchemaVersionError, check_and_migrate
 from ace.db.schema import ACE_APPLICATION_ID, SCHEMA_VERSION, create_schema, ensure_lookup_indexes
 from ace.models.project import add_coder
+
+_LOG = logging.getLogger(__name__)
 
 
 def create_project(
@@ -70,6 +73,22 @@ def create_project(
         raise
 
 
+def _maintain_lookup_indexes(conn: sqlite3.Connection) -> None:
+    """Allow a current project to open when optional setup cannot take a write lock."""
+    try:
+        with conn:
+            # SQLite does not implicitly begin a transaction for DDL. Keep the
+            # index changes and revision triggers together, including on failure.
+            conn.execute("BEGIN")
+            ensure_lookup_indexes(conn)
+    except sqlite3.OperationalError as exc:
+        # Extended SQLite result codes share the low byte of the primary code.
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+        if code not in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        _LOG.debug("Deferring optional project indexes until a writable open: %s", exc)
+
+
 def open_project(path: str | Path) -> sqlite3.Connection:
     """Open an existing .ace project file.
 
@@ -97,7 +116,7 @@ def open_project(path: str | Path) -> sqlite3.Connection:
             raise NewerSchemaVersionError(file_version, SCHEMA_VERSION)
         conn.execute("PRAGMA journal_mode = WAL")
         check_and_migrate(conn)
-        ensure_lookup_indexes(conn)
+        _maintain_lookup_indexes(conn)
     except Exception:
         conn.close()
         raise
