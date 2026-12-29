@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from fastapi import (
     APIRouter,
     Form,
+    HTTPException,
     Query,
     Request,
 )
@@ -27,11 +28,11 @@ from fastapi.responses import (
     JSONResponse,
     Response,
 )
+from ace.services.project_worker import project_operation
 from ace.services.shared_recent_project import remember_recent_project
 
 if TYPE_CHECKING:
     from ace.services.importer import FolderImportManifest, FolderImportPreview
-
 
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
@@ -231,10 +232,34 @@ def _clear_project_import_state(request: Request) -> None:
     _clear_tabular_import_stage(request)
 
 
-def _clear_project_transient_state(request: Request, project_path: str) -> None:
-    request.app.state.coding_context_cache.close()
-    request.app.state.undo_managers.pop(project_path, None)
+def _activate_project(
+    request: Request, project_path: str, coder_id: str | None, *, created: bool = False,
+) -> None:
+    """Publish an opened project without discarding edits queued for the same file."""
+    state = request.app.state
+    stat = Path(project_path).stat()
+    file_id = (stat.st_dev, stat.st_ino)
+    changed = (
+        created
+        or state.project_path != project_path
+        or getattr(state, "project_file_id", file_id) != file_id
+        or getattr(state, "coder_id", None) != coder_id
+    )
+
+    # Retire previews and delayed cue lookups even on an explicit reopen.
     _clear_project_import_state(request)
+    state.project_worker.close_connection()
+    state.coding_context_cache.close()
+    if changed:
+        state.undo_managers.clear()
+        state.active_editor_tabs.clear_project(project_path)
+    state.project_path = project_path
+    state.project_file_id = file_id
+    state.coder_id = coder_id
+    if changed:
+        state.project_worker.generation += 1
+    state.active_projects.add(project_path)
+    remember_recent_project(request, project_path)
 
 
 from ace.routes.api_support import (
@@ -344,7 +369,8 @@ async def pick_files(accept: str | None = Form(default=None)):
 
 
 @router.post("/project/create")
-async def project_create(
+@project_operation(selects_project=lambda values: not values["overwrite"])
+def project_create(
     request: Request,
     name: str = Form(...),
     path: str = Form(...),
@@ -422,6 +448,7 @@ async def project_create(
             validation_conn = None
             # On Windows the observer can keep the old database's WAL sidecars
             # locked, so close it before quarantining any replacement files.
+            request.app.state.project_worker.close_connection()
             request.app.state.coding_context_cache.close()
             quarantined_sidecars = _quarantine_sqlite_sidecars(file_path)
             try:
@@ -437,15 +464,7 @@ async def project_create(
             conn.close()
             conn = None
 
-        project_path = str(file_path)
-        _clear_project_transient_state(request, project_path)
-        if getattr(request.app.state, "active_editor_tabs", None) is not None:
-            request.app.state.active_editor_tabs.clear_project(project_path)
-        request.app.state.project_path = project_path
-        if coder_id:
-            request.app.state.coder_id = coder_id
-        request.app.state.active_projects.add(project_path)
-        remember_recent_project(request, project_path)
+        _activate_project(request, str(file_path), coder_id, created=True)
 
         return Response(
             status_code=200,
@@ -466,12 +485,12 @@ async def project_create(
 
 
 @router.post("/project/open")
-async def project_open(request: Request, path: str = Form(...)):
+@project_operation(selects_project=lambda values: bool(values["path"]))
+def project_open(request: Request, path: str = Form(...)):
     """Open an existing .ace project file."""
     from ace.db.connection import open_project
     from ace.db.migrations import NewerSchemaVersionError
     from ace.models.project import list_coders
-    from ace.models.source import list_sources
 
     file_path = _native_selection_path(path)
     try:
@@ -491,25 +510,13 @@ async def project_open(request: Request, path: str = Form(...)):
     try:
         coders = list_coders(conn)
         coder_id = coders[0]["id"] if coders else None
-        sources = list_sources(conn)
+        has_sources = conn.execute("SELECT 1 FROM source LIMIT 1").fetchone() is not None
     finally:
         conn.close()
 
-    _clear_project_import_state(request)
-    previous_project = getattr(request.app.state, "project_path", None)
-    if (
-        previous_project != str(file_path)
-        and getattr(request.app.state, "active_editor_tabs", None) is not None
-    ):
-        request.app.state.active_editor_tabs.clear_project(str(file_path))
-    request.app.state.coding_context_cache.close()
-    request.app.state.project_path = str(file_path)
-    if coder_id:
-        request.app.state.coder_id = coder_id
-    request.app.state.active_projects.add(str(file_path))
-    remember_recent_project(request, str(file_path))
+    _activate_project(request, str(file_path), coder_id)
 
-    redirect = "/code" if sources else "/import"
+    redirect = "/code" if has_sources else "/import"
     return Response(
         status_code=200,
         headers={"HX-Redirect": redirect},
@@ -524,12 +531,18 @@ async def import_file_path(
 ):
     """Parse a CSV/Excel file chosen by the native picker."""
     file_path = _native_selection_path(path)
-    if not file_path.exists() or file_path.suffix.lower() not in {".csv", ".xlsx"}:
-        return _oob_status("Choose a CSV or Excel file.")
-    active_job = getattr(request.app.state, "tabular_import_job", None)
-    if active_job is not None and not active_job.done.is_set():
-        return _oob_status("An import is already running. Wait or cancel it first.")
-    _clear_tabular_import_stage(request)
+
+    def prepare():
+        if not file_path.exists() or file_path.suffix.lower() not in {".csv", ".xlsx"}:
+            return _oob_status("Choose a CSV or Excel file.")
+        active_job = getattr(request.app.state, "tabular_import_job", None)
+        if active_job is not None and not active_job.done.is_set():
+            return _oob_status("An import is already running. Wait or cancel it first.")
+        _clear_tabular_import_stage(request)
+
+    error = await request.app.state.project_worker.run(request, prepare)
+    if error is not None:
+        return error
     return await _parse_tabular_for_mapping(
         request, file_path, cleanup=False, filename=file_path.name,
         preview_token=preview_token,
@@ -565,38 +578,49 @@ async def import_commit(
     from ace.db.connection import open_project
     from ace.services.importer import ImportCancelled, import_csv
 
-    tmp_path = getattr(request.app.state, "import_tmp_path", None)
-    current_token = getattr(request.app.state, "import_stage_token", None)
-    staged_project = getattr(request.app.state, "import_stage_project_path", None)
-    current_project = getattr(request.app.state, "project_path", None)
-    if (
-        not stage_token
-        or not stage_token.isascii()
-        or not current_token
-        or not secrets.compare_digest(stage_token, current_token)
-        or not staged_project
-        or staged_project != current_project
-    ):
-        return _oob_status("This import preview is no longer current. Choose the file again.")
-    if tmp_path is None or not Path(tmp_path).exists():
-        return _oob_status("No uploaded file found. Please upload again.")
+    def prepare():
+        tmp_path = getattr(request.app.state, "import_tmp_path", None)
+        current_token = getattr(request.app.state, "import_stage_token", None)
+        staged_project = getattr(request.app.state, "import_stage_project_path", None)
+        current_project = getattr(request.app.state, "project_path", None)
+        if (
+            not stage_token
+            or not stage_token.isascii()
+            or not current_token
+            or not secrets.compare_digest(stage_token, current_token)
+            or not staged_project
+            or staged_project != current_project
+        ):
+            return _oob_status("This import preview is no longer current. Choose the file again.")
+        if tmp_path is None or not Path(tmp_path).exists():
+            return _oob_status("No uploaded file found. Please upload again.")
 
-    if not id_column.strip():
-        return _oob_status("Choose a source label column.")
-    text_col_list = _parse_import_text_columns(text_columns)
-    if not text_col_list:
-        return _oob_status("Choose at least one text column.")
+        if not id_column.strip():
+            return _oob_status("Choose a source label column.")
+        text_col_list = _parse_import_text_columns(text_columns)
+        if not text_col_list:
+            return _oob_status("Choose at least one text column.")
 
-    active_job = getattr(request.app.state, "tabular_import_job", None)
-    if active_job is not None and not active_job.done.is_set():
-        return _oob_status("An import is already running. Wait or cancel it first.")
-    job = _TabularImportJob(
-        stage_token, str(current_project),
-        int(getattr(request.app.state, "import_stage_row_count", 0) or 0),
-    )
-    request.app.state.tabular_import_job = job
-    source_name = getattr(request.app.state, "import_source_name", None)
-    cleanup_upload = getattr(request.app.state, "import_tmp_cleanup", True)
+        active_job = getattr(request.app.state, "tabular_import_job", None)
+        if active_job is not None and (
+            not active_job.done.is_set()
+            or (active_job.token == stage_token and active_job.snapshot()["status"] == "complete")
+        ):
+            return _oob_status("An import is already running. Wait or cancel it first.")
+        job = _TabularImportJob(
+            stage_token, str(current_project),
+            int(getattr(request.app.state, "import_stage_row_count", 0) or 0),
+        )
+        request.app.state.tabular_import_job = job
+        source_name = getattr(request.app.state, "import_source_name", None)
+        cleanup_upload = getattr(request.app.state, "import_tmp_cleanup", True)
+
+        return tmp_path, current_project, text_col_list, job, source_name, cleanup_upload
+
+    prepared = await request.app.state.project_worker.run(request, prepare)
+    if isinstance(prepared, Response):
+        return prepared
+    tmp_path, current_project, text_col_list, job, source_name, cleanup_upload = prepared
 
     def run_import():
         try:
@@ -624,28 +648,30 @@ async def import_commit(
                 except OSError:
                     logger.warning("Could not remove cancelled import file at %s", tmp_path)
 
-    # The done callback and awaiting route may both publish the completion.
-    # Keep one immutable receipt for this batch, including its returned button.
     removal_token = uuid.uuid4().hex
 
-    def publish_completed_import(task: asyncio.Task) -> None:
-        try:
-            finished = task.result()
-        except BaseException:
-            return
-        if (
-            request.app.state.project_path == current_project
-            and request.app.state.import_stage_token == stage_token
-        ):
+    def publish(finished):
+        if (request.app.state.project_path == current_project
+                and request.app.state.import_stage_token == stage_token):
             _remember_last_import(
                 request, current_project, finished.created_ids, removal_token,
             )
+            _clear_tabular_import_stage(request)
 
-    worker_task = asyncio.create_task(asyncio.to_thread(run_import))
-    worker_task.add_done_callback(publish_completed_import)
+    async def import_and_publish():
+        finished = await asyncio.to_thread(run_import)
+        try:
+            await request.app.state.project_worker.run(request, publish, finished)
+        except HTTPException as exc:
+            # A successful commit still belongs to the original project.
+            # Never offer to remove its rows from a newly opened project.
+            if exc.status_code != 409:
+                raise
+        return finished
+
+    worker_task = asyncio.create_task(import_and_publish())
     try:
         result = await asyncio.shield(worker_task)
-        publish_completed_import(worker_task)
         count, skipped, _ = result
     except asyncio.CancelledError:
         job.cancel.set()
@@ -660,10 +686,6 @@ async def import_commit(
     except Exception:
         logger.exception("Tabular import failed")
         return _oob_status(_friendly_import_error())
-
-    # Clean up upload temp files. Native picker paths belong to the user.
-    if request.app.state.import_stage_token == stage_token:
-        _clear_tabular_import_stage(request)
 
     count_label = f'{count} source{"s" if count != 1 else ""}'
     return HTMLResponse(
@@ -712,32 +734,54 @@ async def import_folder(
     POST /api/import/folder/confirm imports, and it confirms the saved
     manifest exactly rather than rescanning the folder.
     """
-    from ace.app import get_db
-    from ace.services.importer import preview_folder_import
+    return await _scan_folder_preview(request, _native_selection_path(path), replace_stage=True)
 
-    folder = _native_selection_path(path)
-    if not folder.is_dir():
-        return _oob_status("Invalid folder path.")
 
-    active_job = getattr(request.app.state, "tabular_import_job", None)
-    if active_job is not None and not active_job.done.is_set():
-        return _oob_status("An import is already running. Wait or cancel it first.")
-    _clear_tabular_import_stage(request)
+async def _scan_folder_preview(request: Request, folder: Path, *, replace_stage=False):
+    from ace.services.importer import build_folder_import_preview
 
-    db_gen = get_db(request)
-    conn = next(db_gen)
+    from ace.services.importer import existing_display_ids
+
+    state = request.app.state
+    scan_id = secrets.token_urlsafe(16)
+
+    def prepare():
+        if not folder.is_dir():
+            return _oob_status("Invalid folder path.")
+        if replace_stage:
+            active_job = getattr(state, "tabular_import_job", None)
+            if active_job is not None and not active_job.done.is_set():
+                return _oob_status("An import is already running. Wait or cancel it first.")
+            _clear_tabular_import_stage(request)
+        state.import_preview_request_id = scan_id
+        from ace.app import get_db
+        db_gen = get_db(request)
+        conn = next(db_gen)
+        try:
+            return existing_display_ids(conn)
+        except Exception:
+            return _oob_status(_friendly_import_error())
+        finally:
+            db_gen.close()
+
+    def publish(preview):
+        if state.import_preview_request_id != scan_id:
+            return HTMLResponse("Choose the folder again.", status_code=409)
+        state.import_preview_request_id = None
+        token = secrets.token_urlsafe(32)
+        state.folder_import_manifests.put(token, preview.manifest)
+        return HTMLResponse(_folder_import_preview_workspace_fragment(preview, token))
+
+    # Only the detached file scan can overlap project changes. Publication
+    # runs in order with project switches and checks the original generation.
+    labels = await state.project_worker.run(request, prepare)
+    if isinstance(labels, Response):
+        return labels
     try:
-        preview = preview_folder_import(conn, folder)
+        preview = await asyncio.to_thread(build_folder_import_preview, folder, labels)
     except Exception:
         return _oob_status(_friendly_import_error())
-    finally:
-        db_gen.close()
-
-    token = secrets.token_urlsafe(32)
-    manifest_store = getattr(request.app.state, "folder_import_manifests", None)
-    if manifest_store is not None:
-        manifest_store.put(token, preview.manifest)
-    return HTMLResponse(_folder_import_preview_workspace_fragment(preview, token))
+    return await state.project_worker.run(request, publish, preview)
 
 
 def _take_folder_import_manifest(
@@ -757,7 +801,8 @@ def _take_folder_import_manifest(
 
 
 @router.post("/import/folder/confirm")
-async def import_folder_confirm(
+@project_operation
+def import_folder_confirm(
     request: Request,
     manifest_token: str = Form(default=""),
 ):
@@ -822,7 +867,8 @@ async def import_folder_confirm(
 
 
 @router.post("/import/remove-last")
-async def import_remove_last(
+@project_operation
+def import_remove_last(
     request: Request, removal_token: str = Form(default=""),
 ):
     """Remove the most recent source import's sources directly.
@@ -884,7 +930,6 @@ async def import_folder_preview_file(
     are served; any other path — including unknown or expired tokens — returns
     a 404 JSON response so the caller can show a re-preview prompt.
     """
-    from ace.routes.api_support import _folder_preview_content
 
     manifest_store = getattr(request.app.state, "folder_import_manifests", None)
     manifest = None
@@ -906,26 +951,14 @@ async def import_folder_preview_file(
             status_code=404,
         )
 
-    content, truncated = _folder_preview_content(entry.content_text)
+    content, truncated = entry.content_text, entry.preview_truncated
     return JSONResponse({"content": content, "truncated": truncated})
 
 
 @router.get("/import/preview")
 async def import_preview(request: Request, folder: str = Query(...)):
     """Return the reviewed Workspace for a directly requested folder preview."""
-    from ace.services.importer import preview_folder_import
-
-    folder_path = _native_selection_path(folder)
-    if not folder_path.is_dir():
-        return HTMLResponse('<p style="color:var(--ace-text-muted)">Invalid folder.</p>')
-
-    with _project_db(request) as conn:
-        preview = preview_folder_import(conn, folder_path)
-    token = secrets.token_urlsafe(32)
-    manifest_store = getattr(request.app.state, "folder_import_manifests", None)
-    if manifest_store is not None:
-        manifest_store.put(token, preview.manifest)
-    return HTMLResponse(_folder_import_preview_workspace_fragment(preview, token))
+    return await _scan_folder_preview(request, _native_selection_path(folder))
 
 
 @router.get("/export/annotations")
@@ -941,7 +974,8 @@ async def export_annotations(request: Request, merge_adjacent: bool = Query(Fals
 
 
 @router.post("/codes/import/preview-path")
-async def import_codebook_preview_path(
+@project_operation
+def import_codebook_preview_path(
     request: Request,
     path: str = Form(...),
     current_index: int = Form(default=0),
@@ -949,7 +983,7 @@ async def import_codebook_preview_path(
     current_code_id: str | None = Form(default=None),
 ):
     """Preview a codebook CSV from a local file path (native file picker flow)."""
-    from ace.models.codebook import inspect_codebook_csv
+    from ace.models.codebook import _detect_codebook_columns, _read_codebook_csv
 
     coder_id = _require_coder(request)
 
@@ -959,9 +993,9 @@ async def import_codebook_preview_path(
 
     try:
         with _project_db(request) as conn:
-            inspection = inspect_codebook_csv(file_path)
-            columns = inspection["columns"]
-            detected = inspection["detected"]
+            parsed = _read_codebook_csv(file_path)
+            columns = parsed[0]
+            detected = _detect_codebook_columns(columns)
             payload = _codebook_import_payload(
                 conn,
                 file_path,
@@ -969,6 +1003,7 @@ async def import_codebook_preview_path(
                 detected.get("group"),
                 detected.get("definition"),
                 detected.get("colour"),
+                parsed=parsed,
             )
     except ValueError as exc:
         return _oob_status(str(exc))
@@ -1049,7 +1084,8 @@ async def import_codebook_preview_path(
 
 
 @router.post("/codes/import/preview-map")
-async def import_codebook_preview_map(
+@project_operation
+def import_codebook_preview_map(
     request: Request,
     path: str = Form(...),
     name_column: str = Form(default=""),

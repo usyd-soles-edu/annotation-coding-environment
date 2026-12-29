@@ -2,6 +2,8 @@
 
 import sqlite3
 
+from ace.db.revisions import ensure_revisions
+
 ACE_APPLICATION_ID = 0x41434500  # "ACE\0"
 SCHEMA_VERSION = 12
 
@@ -109,9 +111,6 @@ CREATE INDEX IF NOT EXISTS idx_annotation_source_coder_code_offsets_active
 CREATE INDEX IF NOT EXISTS idx_assignment_coder
     ON assignment(coder_id);
 
-CREATE INDEX IF NOT EXISTS idx_assignment_source
-    ON assignment(source_id);
-
 CREATE UNIQUE INDEX IF NOT EXISTS idx_codebook_code_name_active
     ON codebook_code(name COLLATE NOCASE, kind) WHERE deleted_at IS NULL;
 
@@ -145,10 +144,26 @@ END;
 """
 
 
+def ensure_lookup_indexes(conn: sqlite3.Connection) -> None:
+    """Maintain optional indexes when a project is created or opened."""
+    # These are compatible with older readers. No file format change is required.
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "source" in tables:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_source_order ON source(sort_order)")
+    if "source_note" in tables:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_source_note_coder ON source_note(coder_id)")
+    if "annotation" in tables:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_annotation_source ON annotation(source_id)")
+    # UNIQUE(source_id, coder_id) already covers its leftmost column.
+    conn.execute("DROP INDEX IF EXISTS idx_assignment_source")
+    ensure_revisions(conn, tables)
+
+
 def create_schema(conn: sqlite3.Connection) -> None:
     """Create the full ACE schema on the given connection."""
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(_SCHEMA_SQL)
+    ensure_lookup_indexes(conn)
     conn.execute(f"PRAGMA application_id = {ACE_APPLICATION_ID}")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()

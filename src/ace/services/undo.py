@@ -76,12 +76,16 @@ Handler = Callable[["object", UndoEntry], HandlerResult]
 
 
 class UndoManager:
+    MAX_HISTORY = 500
+
     def __init__(self) -> None:
         self.undo_stack: list[UndoEntry] = []
         self.redo_stack: list[UndoEntry] = []
 
     def _push(self, entry: UndoEntry) -> None:
         self.undo_stack.append(entry)
+        if len(self.undo_stack) > self.MAX_HISTORY:
+            del self.undo_stack[:-self.MAX_HISTORY]
         self.redo_stack.clear()
 
     def record_add(self, source_id: str, annotation_id: str) -> None:

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import hashlib
 import logging
 import os
 from pathlib import Path
 import sqlite3
-from typing import Iterator
+
+from ace.services.shared_store import SharedStore
 
 
 _LOG = logging.getLogger(__name__)
@@ -21,32 +21,18 @@ def position_key(project_path: str, project_id: str, coder_id: str) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
-class SharedSourcePositionStore:
+class SharedSourcePositionStore(SharedStore):
     """Use SQLite to make concurrent runtime writes atomic; the last write wins."""
 
     def __init__(self, runtime_file: Path) -> None:
-        self.path = runtime_file.with_name("source-positions.sqlite3")
+        super().__init__(runtime_file.with_name("source-positions.sqlite3"))
 
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
-        conn = sqlite3.connect(self.path, timeout=5)
-        try:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS source_position ("
-                "project_key TEXT PRIMARY KEY, source_id TEXT NOT NULL, "
-                "revision INTEGER NOT NULL DEFAULT 1)"
-            )
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+    def _setup(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS source_position ("
+            "project_key TEXT PRIMARY KEY, source_id TEXT NOT NULL, "
+            "revision INTEGER NOT NULL DEFAULT 1)"
+        )
 
     def read(self, project_key: str) -> dict[str, str | int] | None:
         with self._connection() as conn:

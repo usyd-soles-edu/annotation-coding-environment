@@ -881,9 +881,11 @@ def preview_codebook_csv_ledger(
     group_column: str | None = None,
     definition_column: str | None = None,
     colour_column: str | None = None,
+    *,
+    parsed: tuple[list[str], list[dict]] | None = None,
 ) -> dict:
     """Return row-level preview metadata for the codebook import dialog."""
-    fieldnames, csv_rows = _read_codebook_csv(path)
+    fieldnames, csv_rows = parsed if parsed is not None else _read_codebook_csv(path)
     if not fieldnames:
         raise ValueError("Choose a code-name column to import")
     name_column, group_column, definition_column, colour_column = _resolve_codebook_csv_columns(

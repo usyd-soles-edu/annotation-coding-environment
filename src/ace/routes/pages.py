@@ -30,11 +30,12 @@ from ace.models.source import (
     list_sources,
 )
 from ace.models.source_note import get_note, source_ids_with_notes
-from ace.routes.api_project_import import _clear_project_import_state
+from ace.routes.api_project_import import _activate_project
 from ace.services.coding_context_cache import CodingContextCache
-from ace.services.shared_recent_project import remember_recent_project
 from ace.services.shared_preferences import preferences_for_request
 from ace.services.shared_source_position import position_key, remember_source_position
+
+from ace.services.project_worker import project_operation
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -66,7 +67,8 @@ async def new_project_page(request: Request):
 
 
 @router.get("/import", response_class=HTMLResponse)
-async def import_page(request: Request):
+@project_operation
+def import_page(request: Request):
     project_path: str | None = getattr(request.app.state, "project_path", None)
     if project_path is None or not Path(project_path).exists():
         raise HtmxRedirect("/")
@@ -105,7 +107,7 @@ def _source_annotation_context(
     codes_list = [dict(code) for code in list_codes(conn)]
     codes_by_id = {code["id"]: code for code in codes_list}
     annotations_list = (
-        [dict(ann) for ann in get_annotations_for_source(conn, source_id, coder_id)]
+        [dict(ann) for ann in get_annotations_for_source(conn, source_id, coder_id, offsets_only=True)]
         if source_id else []
     )
 
@@ -201,21 +203,48 @@ def _global_coding_context(
     total_sources = count_sources(conn)
     project_file_stem = Path(project_path).stem if project_path else ""
 
-    # Repair missing assignments in projects imported before reconciliation.
-    assignments = [dict(row) for row in get_assignments_for_coder(conn, coder_id)]
-    if len(assignments) != total_sources:
-        ensure_assignments(conn, coder_id)
-        assignments = [dict(row) for row in get_assignments_for_coder(conn, coder_id)]
-
-    notes_present = source_ids_with_notes(conn, coder_id)
-    annotation_counts = get_annotation_counts_by_source(conn, coder_id)
-    code_counts_by_id = get_annotation_counts_by_code(conn, coder_id)
-    tree_codes = list_codes_with_tree(conn)
-    code_counts_json = Markup(html.escape(json.dumps(code_counts_by_id)))
     coder_row = conn.execute(
         "SELECT name FROM coder WHERE id = ?", (coder_id,),
     ).fetchone()
     coder_name = coder_row["name"] if coder_row else "Unknown"
+    return {
+        "project_name": project["name"],
+        "project_file_stem": project_file_stem,
+        "source_index_storage_key": (
+            f"ace-source-index:{position_key(project_path, project['id'], coder_id)}"
+            if project_path else f"ace-source-index:{project['id']}"
+        ),
+        "total_sources": total_sources,
+        "colour_palette": [hex_val for hex_val, _label in COLOUR_PALETTE],
+        "coder_name": coder_name,
+        **_coding_summary(conn, coder_id, total_sources),
+        "show_coding_text_controls": True,
+        "version": __version__,
+    }
+
+
+def _coding_summary(conn, coder_id, total_sources, previous=None, changed=None):
+    """Refresh only the queries affected by committed edits."""
+    previous = previous or {}
+    if changed is None or "assignments" in changed:
+        assignments = [dict(row) for row in get_assignments_for_coder(conn, coder_id)]
+        if len(assignments) != total_sources:
+            ensure_assignments(conn, coder_id)
+            assignments = [dict(row) for row in get_assignments_for_coder(conn, coder_id)]
+    else:
+        assignments = previous["assignments"]
+    notes_present = (source_ids_with_notes(conn, coder_id)
+                     if changed is None or "notes" in changed else previous["source_ids_with_notes"])
+    if changed is None or "annotations" in changed:
+        annotation_counts = get_annotation_counts_by_source(conn, coder_id)
+        code_counts_by_id = get_annotation_counts_by_code(conn, coder_id)
+        code_counts_json = Markup(html.escape(json.dumps(code_counts_by_id)))
+    else:
+        annotation_counts = previous["annotation_counts"]
+        code_counts_by_id = previous["code_counts_by_id"]
+        code_counts_json = previous["code_counts_json"]
+    tree_codes = (list_codes_with_tree(conn)
+                  if changed is None or "codes" in changed else previous["tree_codes"])
     sources_json = [
         {
             "index": i,
@@ -228,16 +257,7 @@ def _global_coding_context(
         for i, a in enumerate(assignments)
     ]
     return {
-        "project_name": project["name"],
-        "project_file_stem": project_file_stem,
-        "source_index_storage_key": (
-            f"ace-source-index:{position_key(project_path, project['id'], coder_id)}"
-            if project_path else f"ace-source-index:{project['id']}"
-        ),
-        "total_sources": total_sources,
-        "colour_palette": [hex_val for hex_val, _label in COLOUR_PALETTE],
         "annotation_counts": annotation_counts,
-        "coder_name": coder_name,
         "source_ids_with_notes": notes_present,
         "assignments": assignments,
         "sources_json": sources_json,
@@ -245,8 +265,6 @@ def _global_coding_context(
         "tree_codes": tree_codes,
         "code_counts_by_id": code_counts_by_id,
         "code_counts_json": code_counts_json,
-        "show_coding_text_controls": True,
-        "version": __version__,
     }
 
 
@@ -328,7 +346,8 @@ async def agreement_page(request: Request):
 
 
 @router.get("/code", response_class=HTMLResponse)
-async def coding_page(
+@project_operation(selects_project=lambda values: bool(values["open_path"]))
+def coding_page(
     request: Request,
     index: int | None = Query(default=None),
     open_path: str | None = Query(default=None, alias="open"),
@@ -348,22 +367,7 @@ async def coding_page(
             coders = list_coders(conn)
         finally:
             conn.close()
-        # A preview made for the previous project must not survive the switch:
-        # confirmation imports into the current database, so drop the store
-        # before the newly opened project is published.
-        _clear_project_import_state(request)
-        request.app.state.coding_context_cache.close()
-        # Match /api/project/open: an owner left over from before the switch
-        # must not lock out the page that is opening the project now.
-        lease = getattr(request.app.state, "active_editor_tabs", None)
-        previous_project = getattr(request.app.state, "project_path", None)
-        if lease is not None and previous_project != str(open_path):
-            lease.clear_project(str(open_path))
-        request.app.state.project_path = str(open_path)
-        if coders:
-            request.app.state.coder_id = coders[0]["id"]
-        request.app.state.active_projects.add(str(open_path))
-        remember_recent_project(request, str(open_path))
+        _activate_project(request, str(open_path), coders[0]["id"] if coders else None)
 
     project_path: str | None = getattr(request.app.state, "project_path", None)
     if project_path is None or not Path(project_path).exists():
@@ -434,7 +438,8 @@ async def coding_page(
 
 
 @router.get("/code/{code_id}/view", response_class=HTMLResponse)
-async def code_view_page(request: Request, code_id: str):
+@project_operation
+def code_view_page(request: Request, code_id: str):
     project_path: str | None = getattr(request.app.state, "project_path", None)
     if project_path is None or not Path(project_path).exists():
         raise HtmxRedirect("/")

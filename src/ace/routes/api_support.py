@@ -310,13 +310,6 @@ def _folder_preview_status_labels() -> dict[str, str]:
     }
 
 
-def _folder_preview_content(text: str, max_chars: int = 8000) -> tuple[str, bool]:
-    """Bound a reading-canvas preview without exposing a full source in attributes."""
-    if len(text) <= max_chars:
-        return text, False
-    return text[:max_chars].rstrip(), True
-
-
 def _folder_preview_outcome(ready_count: int, excluded_count: int) -> str:
     ready_unit = "file" if ready_count == 1 else "files"
     if ready_count:
@@ -365,7 +358,7 @@ def _folder_import_preview_workspace_fragment(
 
     if ready_entries:
         selected = ready_entries[0]
-        selected_content, selected_truncated = _folder_preview_content(selected.content_text)
+        selected_content, selected_truncated = selected.content_text, selected.preview_truncated
         ready_rows = []
         for index, entry in enumerate(ready_entries):
             kind_label = _folder_file_kind_label(entry.relative_path)
@@ -707,27 +700,35 @@ async def _parse_tabular_for_mapping(
             path.unlink(missing_ok=True)
         return _oob_status(f"Could not parse file: {e}")
 
-    if not is_current():
-        return stale_response()
-    active_job = getattr(app_state, "tabular_import_job", None)
-    if active_job is not None and not active_job.done.is_set():
-        app_state.import_preview_request_id = None
-        if cleanup:
-            path.unlink(missing_ok=True)
-        return _oob_status("An import is already running. Wait or cancel it first.")
+    def publish():
+        if not is_current():
+            return stale_response()
+        active_job = getattr(app_state, "tabular_import_job", None)
+        if active_job is not None and not active_job.done.is_set():
+            app_state.import_preview_request_id = None
+            if cleanup:
+                path.unlink(missing_ok=True)
+            return _oob_status("An import is already running. Wait or cancel it first.")
 
-    app_state.import_tmp_path = str(path)
-    app_state.import_tmp_cleanup = cleanup
-    app_state.import_source_name = filename
-    app_state.import_stage_project_path = project_path
-    stage_token = secrets.token_urlsafe(24)
-    app_state.import_stage_token = stage_token
-    app_state.import_stage_row_count = row_count
-    return HTMLResponse(
-        _build_import_mapping_fragment(
-            filename, leading, sampled, example_labels, columns, stage_token, row_count
+        app_state.import_tmp_path = str(path)
+        app_state.import_tmp_cleanup = cleanup
+        app_state.import_source_name = filename
+        app_state.import_stage_project_path = project_path
+        stage_token = secrets.token_urlsafe(24)
+        app_state.import_stage_token = stage_token
+        app_state.import_stage_row_count = row_count
+        return HTMLResponse(
+            _build_import_mapping_fragment(
+                filename, leading, sampled, example_labels, columns, stage_token, row_count
+            )
         )
-    )
+
+    try:
+        return await app_state.project_worker.run(request, publish)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return stale_response()
 
 
 def _infer_import_column_type(rows: list[dict], col_name: str) -> str:
@@ -769,9 +770,14 @@ def _default_import_columns(rows: list[dict], columns: list[str]) -> tuple[str, 
     return id_col, text_cols
 
 
+def _preview_value(value: object) -> str:
+    """Only shorten the displayed sample. Imports read the original staged file."""
+    text = "" if value is None else str(value)
+    return text if len(text) <= 1000 else text[:1000] + "…"
+
+
 def _row_value(row: dict, col: str) -> str:
-    value = row.get(col)
-    return "" if value is None else str(value)
+    return _preview_value(row.get(col))
 
 
 def _build_import_mapping_fragment(
@@ -808,7 +814,7 @@ def _build_import_mapping_fragment(
         selected = " selected" if col == id_col else ""
         id_options.append(f'<option value="{esc_col}"{selected}>{esc_col}</option>')
 
-    examples = [f"<code>{html.escape(label)}</code>" for label in example_labels]
+    examples = [f"<code>{html.escape(_preview_value(label))}</code>" for label in example_labels]
     examples_html = "".join(examples) or "<code>No labels yet</code>"
 
     column_rows = []
@@ -1018,12 +1024,12 @@ def _get_undo_manager(request: Request):
 def _project_db(
     request: Request, project_path: str | Path | None = None,
 ) -> Iterator[sqlite3.Connection]:
-    """Context-manager form: yields a direct SQLite connection to the
-    current project and closes it on exit.
-
-    Replaces the old `_open_project_db` + `try/finally: conn.close()`
-    scaffold that appeared at ~20 call sites.
-    """
+    """Reuse the worker handle. Background jobs own separate connections."""
+    worker = getattr(request.app.state, "project_worker", None)
+    if worker and worker.owns_thread:
+        with worker.connection(project_path or request.app.state.project_path) as conn:
+            yield conn
+        return
     conn = sqlite3.connect(
         project_path if project_path is not None else request.app.state.project_path
     )
@@ -1345,6 +1351,8 @@ def _annotation_only_response(
     target_index: int,
     annotation_id: str | None,
     extra: str = "",
+    *,
+    source_snapshot: tuple[str, str] | None = None,
 ) -> HTMLResponse:
     """OOB-only response for routes that don't change source text or codes.
 
@@ -1379,8 +1387,11 @@ def _annotation_only_response(
     else:
         source_id = annotation["source_id"]
         code_id = annotation["code_id"]
-        content = get_source_content(conn, source_id)
-        source_text = content["content_text"] if content else ""
+        if source_snapshot and source_snapshot[0] == source_id:
+            source_text = source_snapshot[1]
+        else:
+            content = get_source_content(conn, source_id)
+            source_text = content["content_text"] if content else ""
         ctx = _source_annotation_context(
             conn, coder_id, source_id, source_text, (),
             render_sentences=False,
@@ -1525,7 +1536,7 @@ def _build_undo_response(
             "codebook_changed": bool,
         }
     """
-    from ace.models.assignment import get_assignments_for_coder
+    from ace.models.assignment import assignment_position
 
     description = result["description"]
     notification = result.get("notification", description)
@@ -1540,11 +1551,8 @@ def _build_undo_response(
     same_source = False
 
     if source_id is not None:
-        assignments = get_assignments_for_coder(conn, coder_id)
-        idx = next(
-            (i for i, a in enumerate(assignments) if a["source_id"] == source_id),
-            None,
-        )
+        position = assignment_position(conn, coder_id, source_id)
+        idx = position["position"] if position is not None else None
         if idx is None:
             suffix = " (source no longer assigned)"
             description += suffix
@@ -1554,7 +1562,7 @@ def _build_undo_response(
             from ace.services.shared_source_position import remember_source_position
             remember_source_position(request, conn, coder_id, source_id)
             headers["HX-Trigger"] = json.dumps(
-                {"ace-navigate": {"index": target_index, "total": len(assignments)}}
+                {"ace-navigate": {"index": target_index, "total": position["total"]}}
             )
         else:
             same_source = True
@@ -1853,6 +1861,8 @@ def _codebook_import_payload(
     group_column: str | None,
     definition_column: str | None,
     colour_column: str | None,
+    *,
+    parsed: tuple[list[str], list[dict]] | None = None,
 ) -> dict:
     from ace.models.codebook import preview_codebook_csv_ledger
 
@@ -1887,6 +1897,7 @@ def _codebook_import_payload(
         group_column=group_column,
         definition_column=definition_column,
         colour_column=colour_column,
+        parsed=parsed,
     )
     codes_for_import = ledger["importable"]
     new_count = ledger["counts"]["new"]

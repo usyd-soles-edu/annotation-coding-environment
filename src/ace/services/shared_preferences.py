@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import logging
-import os
 from pathlib import Path
 import re
 import sqlite3
-from typing import Iterator
+
+from ace.services.shared_store import SharedStore
 
 
 _LOG = logging.getLogger(__name__)
@@ -45,31 +44,17 @@ def _validate(key: str, value: str | None) -> None:
         raise ValueError("Invalid preference value")
 
 
-class SharedPreferencesStore:
+class SharedPreferencesStore(SharedStore):
     """One SQLite row per preference, with compare-and-set per-key revisions."""
 
     def __init__(self, runtime_file: Path) -> None:
-        self.path = runtime_file.with_name("user-preferences.sqlite3")
+        super().__init__(runtime_file.with_name("user-preferences.sqlite3"))
 
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
-        conn = sqlite3.connect(self.path, timeout=5)
-        try:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS preference ("
-                "key TEXT PRIMARY KEY, value TEXT, revision INTEGER NOT NULL)"
-            )
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+    def _setup(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS preference ("
+            "key TEXT PRIMARY KEY, value TEXT, revision INTEGER NOT NULL)"
+        )
 
     @staticmethod
     def _entry(conn: sqlite3.Connection, key: str) -> dict[str, str | int | None]:

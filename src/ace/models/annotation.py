@@ -87,8 +87,11 @@ def get_annotations_for_source(
     conn: sqlite3.Connection,
     source_id: str,
     coder_id: str | None = None,
+    *,
+    offsets_only: bool = False,
 ) -> list[sqlite3.Row]:
-    sql = "SELECT * FROM annotation WHERE source_id = ? AND deleted_at IS NULL"
+    fields = "id, code_id, start_offset, end_offset" if offsets_only else "*"
+    sql = f"SELECT {fields} FROM annotation WHERE source_id = ? AND deleted_at IS NULL"
     params: tuple = (source_id,)
     if coder_id is not None:
         sql += " AND coder_id = ?"
