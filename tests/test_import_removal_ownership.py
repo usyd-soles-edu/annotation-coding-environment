@@ -20,7 +20,6 @@ from ace.models.source_note import upsert_note
 def project_client(tmp_path, monkeypatch):
     monkeypatch.setattr("ace.app._DATA_DIR", tmp_path / "settings")
     monkeypatch.setattr("ace.routes.api_project_import.remember_recent_project", lambda *a: None)
-    monkeypatch.setattr("ace.routes.pages.remember_recent_project", lambda *a: None)
     project = tmp_path / "first.ace"
     create_project(project, "First").close()
     with TestClient(create_app()) as client:
