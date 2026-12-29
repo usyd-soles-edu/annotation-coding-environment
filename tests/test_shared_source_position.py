@@ -2,15 +2,21 @@
 
 import os
 import shutil
-from contextlib import ExitStack
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ace.app import create_app
 from ace.db.connection import checkpoint_and_close, create_project
+from ace.models.codebook import add_code
 from ace.models.project import list_coders
 from ace.models.source import add_source
+from ace.routes import runtime
 from ace.services.shared_source_position import SharedSourcePositionStore, position_key
 
 
@@ -99,3 +105,52 @@ def _project_id(path):
         return get_project(conn)["id"]
     finally:
         conn.close()
+
+
+def test_delayed_position_lookup_leaves_edits_in_standalone_copy(tmp_path, monkeypatch):
+    first, second = tmp_path / "first.ace", tmp_path / "second.ace"
+    with closing(create_project(first, "First")) as conn:
+        coder = list_coders(conn)[0]["id"]
+        source = add_source(conn, "S1", "First source.", "row")
+        code = add_code(conn, "Example", "#123456")
+    create_project(second, "Second").close()
+    key = position_key(str(first), _project_id(first), coder)
+    reading, release = threading.Event(), threading.Event()
+    lookup = runtime.get_source_id_at_index
+
+    def delayed_lookup(conn, coder_id, index):
+        result = lookup(conn, coder_id, index)
+        reading.set()
+        assert release.wait(10)
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("UPDATE project SET name=name WHERE 0")
+        return result
+
+    monkeypatch.setattr(runtime, "get_source_id_at_index", delayed_lookup)
+    monkeypatch.setenv("ACE_LAUNCHER_TOKEN", "test-position")
+    monkeypatch.setenv("ACE_RUNTIME_FILE", str(tmp_path / "runtime.json"))
+    with TestClient(create_app()) as client, ThreadPoolExecutor(1) as pool:
+        client.get("/launch?token=test-position")
+        page = client.get("/code", params={"open": str(first), "legacy_resume": True})
+        assert page.status_code == 200
+        pending = pool.submit(client.post, "/api/runtime/source-position", json={
+            "project_key": key, "source_index": 0, "migrate": True,
+        })
+        try:
+            assert reading.wait(5)
+            saved = client.post("/api/code/apply", data={
+                "code_id": code, "source_id": source, "current_index": 0,
+                "start_offset": 0, "end_offset": 5, "selected_text": "First",
+            })
+            assert saved.status_code == 200
+            switched = client.post("/api/project/open", data={"path": str(second)})
+            assert switched.headers["hx-redirect"] == "/import"
+        finally:
+            release.set()
+        assert pending.result(5).json()["source_id"] == source
+
+        # Copy just the main file before any new connection can checkpoint it.
+        copy = tmp_path / "standalone.ace"
+        shutil.copyfile(first, copy)
+        with closing(sqlite3.connect(copy)) as reader:
+            assert reader.execute("SELECT selected_text FROM annotation").fetchall() == [("First",)]

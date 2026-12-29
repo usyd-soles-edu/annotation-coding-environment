@@ -174,10 +174,12 @@ def change_source_position(request: Request, change: SourcePositionChange):
     if not project_path or not coder_id:
         raise HTTPException(status_code=409, detail="No project is open")
     try:
-        # A position update must never migrate or modify the project file.
-        conn = sqlite3.connect(existing_database_uri(Path(project_path), readonly=True), uri=True)
+        # This reader can be the last handle after a project switch. Let SQLite
+        # checkpoint the WAL on close, but never allow application writes here.
+        conn = sqlite3.connect(existing_database_uri(Path(project_path), readonly=False), uri=True)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA query_only = ON")
             conn.execute("BEGIN")
             if (conn.execute("PRAGMA application_id").fetchone()[0] != ACE_APPLICATION_ID
                     or conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
