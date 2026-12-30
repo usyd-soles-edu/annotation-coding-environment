@@ -169,3 +169,59 @@ def test_slow_code_switch_keeps_name_and_loading_text_separate(audit_page):
         or name_box["y"] + name_box["height"] <= busy_box["y"]
     )
     assert loading_top == body_top
+
+
+def test_keyboard_save_keeps_focus_and_ignores_repeat_activation(audit_page):
+    page = audit_page
+    page.locator("#cv-mode-edit").click()
+    page.locator("#cv-code-name").fill("Renamed")
+    save = page.locator(".cv-save-button")
+    save.focus()
+    requests = []
+
+    def hold_first_save(route):
+        requests.append(route)
+        if len(requests) > 1:
+            route.continue_()
+
+    page.route("**/api/codes/*", hold_first_save)
+    with page.expect_request("**/api/codes/*"):
+        page.keyboard.press("Space")
+    focused_during_save = save.evaluate("button => button === document.activeElement")
+    busy = save.is_disabled()
+    page.keyboard.press("Enter")
+    requests[0].continue_()
+    page.locator(".cv-code-name").filter(has_text="Renamed").wait_for()
+    page.locator('#cv-code-editor[aria-busy="false"]').wait_for()
+
+    assert focused_during_save
+    assert busy
+    assert len(requests) == 1
+    assert save.is_enabled()
+    assert save.evaluate("button => button === document.activeElement")
+
+
+def test_earlier_rename_does_not_take_focus_from_queued_save(audit_page):
+    page = audit_page
+    page.locator("#cv-mode-edit").click()
+    pending = []
+    page.route("**/api/codes/*", lambda route: pending.append(route))
+    name = page.locator("#cv-code-name")
+    name.fill("Renamed")
+    with page.expect_request("**/api/codes/*"):
+        name.press("Enter")
+
+    page.locator("#cv-code-definition").fill("New definition")
+    save = page.locator(".cv-save-button")
+    assert save.is_enabled()
+    save.focus()
+    page.keyboard.press("Space")
+    with page.expect_request("**/api/codes/*"):
+        pending[0].continue_()
+    focused_between_saves = save.evaluate("button => button === document.activeElement")
+    pending[1].continue_()
+    page.locator('#cv-code-editor[aria-busy="false"]').wait_for()
+
+    assert focused_between_saves
+    assert save.evaluate("button => button === document.activeElement")
+    assert save.is_enabled()

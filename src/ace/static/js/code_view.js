@@ -384,7 +384,8 @@
       announce(nextMode === "edit" ? "Edit code details mode" : "Review excerpts mode");
     }
 
-    if (opts.restoreFocusId) {
+    // A slower refresh must not take focus from a control the user moved to.
+    if (opts.restoreFocusId && document.activeElement === document.body) {
       const focusTarget = document.getElementById(opts.restoreFocusId);
       if (focusTarget && typeof focusTarget.focus === "function") {
         focusTarget.focus({ preventScroll: true });
@@ -424,10 +425,12 @@
   function setMetadataBusy(busy) {
     const button = editPanelEl?.querySelector(".cv-save-button");
     if (!button) return;
-    button.disabled = busy
+    // Native disabling moves keyboard focus away from the submit button.
+    const alreadySubmitted = busy
       && codeNameInput.value === submittedValue("name", data.code.name)
       && codeDefinitionTextarea.value === submittedValue("definition", data.code.definition);
-    button.textContent = busy ? "Saving…" : "Save changes";
+    button.setAttribute("aria-disabled", String(alreadySubmitted));
+    button.textContent = alreadySubmitted ? "Saving…" : "Save changes";
     editPanelEl.setAttribute("aria-busy", String(busy));
   }
 
@@ -1295,10 +1298,11 @@
   if (editPanelEl) {
     editPanelEl.addEventListener("input", () => {
       // Allow a new edit to be submitted while the previous save drains.
-      if (inFlightMetadataSave) editPanelEl.querySelector(".cv-save-button").disabled = false;
+      if (inFlightMetadataSave) setMetadataBusy(true);
     });
     editPanelEl.addEventListener("submit", (evt) => {
       evt.preventDefault();
+      if (evt.submitter?.getAttribute("aria-disabled") === "true") return;
       submitChangedCodeDetails();
     });
     editPanelEl.addEventListener("keydown", (evt) => {
