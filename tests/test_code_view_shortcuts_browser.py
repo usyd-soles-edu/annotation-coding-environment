@@ -1,4 +1,4 @@
-"""Browser regression for discovering and opening audit shortcuts."""
+"""Browser regressions for the audit header, shortcuts and print view."""
 
 import os
 import socket
@@ -20,15 +20,19 @@ from ace.models.source import add_source
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
-def test_audit_shortcuts_button_opens_dialog_and_restores_focus(tmp_path, engine):
+pytestmark = pytest.mark.slow
+
+
+@pytest.fixture(params=["chromium", "firefox", "webkit"])
+def audit_page(tmp_path, request):
+    engine = request.param
     sync_api = pytest.importorskip("playwright.sync_api")
     path = tmp_path / "audit.ace"
     conn = create_project(str(path), "Audit shortcuts")
     coder_id = list_coders(conn)[0]["id"]
     source_id = add_source(conn, "S1", "One sentence.", "row")
     code_id = add_code(conn, "Alpha", "#AA0000")
+    add_code(conn, "Beta", "#0000AA")
     add_annotation(conn, source_id, coder_id, code_id, 0, 13, "One sentence.")
     conn.close()
 
@@ -36,7 +40,7 @@ def test_audit_shortcuts_button_opens_dialog_and_restores_focus(tmp_path, engine
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "HOME": str(tmp_path)}
     for key in ("ACE_LAUNCHER_TOKEN", "ACE_RUNTIME_FILE", "ACE_IDLE_TIMEOUT_SECONDS"):
         env.pop(key, None)
     server = subprocess.Popen(
@@ -68,37 +72,100 @@ def test_audit_shortcuts_button_opens_dialog_and_restores_focus(tmp_path, engine
                 assert page.request.post(base + "/api/project/open", form={"path": str(path)}).ok
                 page.goto(f"{base}/code/{code_id}/view")
 
-                opener = page.get_by_role("button", name="? Shortcuts")
-                dialog = page.get_by_role("dialog", name="Coded text shortcuts")
-                assert opener.is_visible()
-                assert not dialog.is_visible()
-                opener.focus()
-                page.keyboard.press("Enter")
-                assert dialog.is_visible()
-                page.get_by_role("button", name="Close").click()
-                assert not dialog.is_visible()
-                assert opener.evaluate("el => document.activeElement === el")
-
-                page.keyboard.press("?")
-                assert dialog.is_visible()
-                page.keyboard.press("Escape")
-                assert not dialog.is_visible()
-                assert opener.evaluate("el => document.activeElement === el")
-
-                print_button = page.get_by_role("button", name="Print excerpts")
-                assert print_button.is_visible()
-                page.evaluate("window.__printCalled = false; window.print = () => { window.__printCalled = true; }")
-                print_button.click()
-                assert page.evaluate("window.__printCalled")
-                page.emulate_media(media="print")
-                assert not page.locator("#code-sidebar").is_visible()
-                assert page.locator("#cv-table").is_visible()
-                assert page.locator("#cv-table").evaluate(
-                    "el => getComputedStyle(el).overflowY"
-                ) == "visible"
-                assert page.locator(".cv-row").count() == 1
+                yield page
             finally:
                 browser.close()
     finally:
         server.terminate()
         server.wait(timeout=5)
+
+
+def test_audit_shortcuts_button_opens_dialog_and_restores_focus(audit_page):
+    page = audit_page
+    opener = page.get_by_role("button", name="? Shortcuts")
+    dialog = page.get_by_role("dialog", name="Coded text shortcuts")
+    assert opener.is_visible()
+    assert not dialog.is_visible()
+    opener.focus()
+    page.keyboard.press("Enter")
+    assert dialog.is_visible()
+    page.get_by_role("button", name="Close").click()
+    assert not dialog.is_visible()
+    assert opener.evaluate("el => document.activeElement === el")
+
+    page.keyboard.press("?")
+    assert dialog.is_visible()
+    page.keyboard.press("Escape")
+    assert not dialog.is_visible()
+    assert opener.evaluate("el => document.activeElement === el")
+
+    print_button = page.get_by_role("button", name="Print excerpts")
+    assert print_button.is_visible()
+    page.evaluate("window.__printCalled = false; window.print = () => { window.__printCalled = true; }")
+    print_button.click()
+    assert page.evaluate("window.__printCalled")
+    page.emulate_media(media="print")
+    assert not page.locator("#code-sidebar").is_visible()
+    assert page.locator("#cv-table").is_visible()
+    assert page.locator("#cv-table").evaluate(
+        "el => getComputedStyle(el).overflowY"
+    ) == "visible"
+    assert page.locator(".cv-row").count() == 1
+
+
+def test_duplicate_name_notice_keeps_review_button_reachable(audit_page):
+    page = audit_page
+    page.set_viewport_size({"width": 1100, "height": 768})
+    page.get_by_role("button", name="Edit code details").click()
+    name = page.locator("#cv-code-name")
+    review = page.get_by_role("button", name="Review excerpts")
+    body_top = page.locator(".cv-body").bounding_box()["y"]
+    name.fill("Beta")
+    name.press("Enter")
+    notice = page.locator("#ace-notification-receipt")
+    notice.filter(has_text="An item with that name already exists.").wait_for()
+    assert page.locator(".cv-body").bounding_box()["y"] == body_top
+
+    # Correct the draft without saving. The error still occupies its slot.
+    name.fill("Alpha")
+    assert notice.is_visible()
+    review.click(timeout=3000)
+    assert review.get_attribute("aria-pressed") == "true"
+
+
+def test_slow_code_switch_keeps_name_and_loading_text_separate(audit_page):
+    page = audit_page
+    page.set_viewport_size({"width": 1152, "height": 768})
+    pending = []
+    page.route("**/api/code/*/view-data", lambda route: pending.append(route), times=1)
+    body_top = page.locator(".cv-body").bounding_box()["y"]
+    page.locator(".ace-ht-row--code").filter(has_text="Beta").click()
+    loading = page.get_by_text("Loading code…", exact=True)
+    loading.wait_for()
+    title = page.locator(".cv-code-name")
+    current_name = title.text_content()
+    name_box = title.bounding_box()
+    busy_box = loading.bounding_box()
+    loading_top = page.locator(".cv-body").bounding_box()["y"]
+    summary = page.locator(".cv-summary")
+    showing_summary = summary.is_visible()
+
+    # Print the excerpts still on screen, with their totals instead of progress.
+    page.emulate_media(media="print")
+    prints_summary = summary.is_visible()
+    prints_loading = loading.is_visible()
+    page.emulate_media(media="screen")
+
+    pending[0].continue_()
+    loading.wait_for(state="hidden")
+    title.filter(has_text="Beta").wait_for()
+    assert not showing_summary
+    assert prints_summary
+    assert not prints_loading
+    assert summary.is_visible()
+    assert current_name == "Alpha"
+    assert (
+        name_box["x"] + name_box["width"] <= busy_box["x"]
+        or name_box["y"] + name_box["height"] <= busy_box["y"]
+    )
+    assert loading_top == body_top

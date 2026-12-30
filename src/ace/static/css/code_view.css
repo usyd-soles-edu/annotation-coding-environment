@@ -66,17 +66,16 @@
 }
 
 .cv-header {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 12px 24px;
   border-bottom: 1px solid var(--ace-line);
   background: var(--ace-paper);
 }
 .cv-header-left {
-  justify-self: start;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -107,25 +106,34 @@
   letter-spacing: -0.02em;
   line-height: 1.3;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .cv-dot {
+  flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
   background: var(--code-colour);
 }
 
-.cv-summary {
+/* Keep the summary's footprint while a slower request is in flight. */
+.cv-header-status {
+  display: grid;
+  align-items: center;
   font-family: var(--ace-font-mono);
   font-size: 13px;
   color: var(--ace-text-muted);
   font-variant-numeric: tabular-nums;
 }
+.cv-header-status > * { grid-area: 1 / 1; }
+@media screen {
+  #cv-load-status:not([hidden]) + .cv-summary { visibility: hidden; }
+}
 .cv-summary b { color: var(--ace-text); }
 .cv-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-self: end;
   gap: var(--ace-space-3);
 }
 .cv-shortcuts-button {
@@ -157,6 +165,7 @@
   flex-shrink: 0;
 }
 .cv-mode-copy {
+  grid-area: 1 / 1;
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
@@ -189,22 +198,26 @@
   color: var(--ace-ink-muted);
 }
 
+/* A notice shares the explanatory text's cell, leaving the mode buttons free. */
 #code-view #ace-notification-receipt {
-  position: absolute;
-  inset: calc(100% + 4px) 0 auto;
-  margin-inline: auto;
-  width: fit-content;
-  min-width: min(260px, 95%);
+  grid-area: 1 / 1;
+  justify-self: start;
+  position: relative;
+  bottom: auto;
+  min-width: 0;
+  max-width: 100%;
   min-height: 0;
-  margin-top: 0;
-  padding: 6px 12px;
-  border-radius: 3px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   box-shadow: none;
-  font-family: var(--ace-font-mono);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
   transform: none;
 }
-#code-view #ace-notification-receipt:not(:empty) {
-  transform: none;
+#ace-notification-receipt:not(:empty) + .cv-mode-copy {
+  visibility: hidden;
 }
 
 .cv-body {
@@ -616,7 +629,6 @@
   }
 
   .cv-header {
-    grid-template-columns: 1fr;
     gap: 8px;
     padding: 10px 14px;
   }
@@ -627,11 +639,6 @@
 
   .cv-title {
     font-size: 16px;
-  }
-
-  .cv-header-actions {
-    justify-self: start;
-    flex-wrap: wrap;
   }
 
   .cv-mode-band {
@@ -721,6 +728,7 @@
   #code-sidebar,
   .cv-resize-handle,
   .cv-back,
+  #cv-load-status,
   .cv-print-button,
   .cv-shortcuts-button,
   .cv-mode-band,
