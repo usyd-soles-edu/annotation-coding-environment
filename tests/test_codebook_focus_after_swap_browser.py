@@ -248,7 +248,8 @@ def test_typing_during_tree_reload_is_preserved(tmp_path, engine):
                         await route.fulfill(
                             status=response.status_code,
                             headers=dict(response.headers),
-                            body=response.content,
+                            # Exercise the fallback for a sidebar without embedded data.
+                            body=response.content.replace(b"data-tree-payload=", b"data-legacy-tree="),
                         )
 
                     await page.route("http://127.0.0.1:8080/**", serve)
@@ -321,7 +322,8 @@ def test_shortcut_does_not_use_stale_tree_after_failed_sidebar_reload(tmp_path, 
                     route.fulfill(
                         status=response.status_code,
                         headers=dict(response.headers),
-                        body=response.content,
+                        # Exercise the fallback for a sidebar without embedded data.
+                        body=response.content.replace(b"data-tree-payload=", b"data-legacy-tree="),
                     )
 
                 page.route("http://127.0.0.1:8080/**", serve)

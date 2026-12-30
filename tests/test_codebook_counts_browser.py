@@ -80,11 +80,6 @@ def test_annotation_count_survives_focus_search_and_delete(tmp_path, engine):
                       cached: window.__aceHeadlessTreePreview?.items[id]?.count
                     })""", alpha_id)
 
-                def rerender_after(action):
-                    old_row = alpha.element_handle()
-                    action()
-                    page.wait_for_function("row => !row.isConnected", arg=old_row)
-
                 def focus_without_rerender(action):
                     old_row = alpha.element_handle()
                     action()
@@ -117,9 +112,14 @@ def test_annotation_count_survives_focus_search_and_delete(tmp_path, engine):
                 focus_without_rerender(beta.click)
                 assert count_state() == {"shown": "1", "cached": 1}
                 search = page.locator("#code-search-input")
-                rerender_after(lambda: search.fill("Alpha"))
+                retained = alpha.element_handle()
+                search.fill("Alpha")
+                beta.wait_for(state="detached")
+                assert retained.evaluate("row => row.isConnected")
                 assert count_state() == {"shown": "1", "cached": 1}
-                rerender_after(lambda: search.fill(""))
+                search.fill("")
+                beta.wait_for()
+                assert retained.evaluate("row => row.isConnected")
 
                 # A codebook mutation replaces the sidebar and reloads the
                 # tree while the project-wide count snapshot is unchanged.
@@ -197,7 +197,9 @@ def test_count_patches_survive_stale_tree_reload(tmp_path, engine):
                             await release_tree.wait()
                         await route.fulfill(
                             status=response.status_code,
-                            headers=dict(response.headers), body=response.content,
+                            headers=dict(response.headers),
+                            # Exercise the fallback for a sidebar without embedded data.
+                            body=response.content.replace(b"data-tree-payload=", b"data-legacy-tree="),
                         )
 
                     await page.route("http://127.0.0.1:8080/**", serve)

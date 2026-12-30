@@ -80,9 +80,11 @@ def test_code_cue_survives_folder_redraw(tmp_path, engine):
                     ".classList.contains('ace-ht-row--cue')",
                     arg=feedback,
                 )
+                retained = row.element_handle()
                 page.locator(
                     f'.ace-ht-row[data-folder-id="{folder_id}"] .ace-ht-toggle'
                 ).click()
+                assert retained.evaluate("row => row.isConnected")
                 assert "ace-ht-row--cue" in row.get_attribute("class")
                 with page.expect_response("**/api/code-cues"):
                     page.locator(".ace-sentence").nth(1).click()

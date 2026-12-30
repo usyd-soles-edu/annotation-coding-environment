@@ -21,7 +21,7 @@ from ace.models.annotation import (
     get_code_view_data,
 )
 from ace.models.assignment import ensure_assignments, get_assignments_for_coder
-from ace.models.codebook import COLOUR_PALETTE, list_codes, list_codes_with_tree
+from ace.models.codebook import COLOUR_PALETTE, colour_version, list_codes, list_codes_with_tree
 from ace.models.project import get_project
 from ace.models.source import (
     count_sources,
@@ -413,6 +413,7 @@ def coding_page(
             global_context=global_context,
             sentence_cache=request.app.state.coding_context_cache,
         )
+        context["colour_version"] = colour_version(context["codes"])
         context["source_position_key"] = key
         context["source_position_enabled"] = shared_enabled
         context["source_position_has_record"] = saved_position is not None
@@ -468,6 +469,8 @@ def code_view_page(request: Request, code_id: str):
     finally:
         db_gen.close()
 
+    from ace.routes.api_support import _codebook_tree_payload
+
     project_file_stem = Path(project_path).stem
 
     templates = request.app.state.templates
@@ -476,6 +479,7 @@ def code_view_page(request: Request, code_id: str):
         "code_view.html",
         {
             "code_view_data": data,
+            "sidebar_payload": _codebook_tree_payload(tree_codes, code_counts_by_id),
             "tree_codes": tree_codes,
             "code_counts_by_id": code_counts_by_id,
             "project_file_stem": project_file_stem,

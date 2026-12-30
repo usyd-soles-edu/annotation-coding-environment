@@ -138,8 +138,9 @@ def test_audit_import_dialog_cancel_then_commit(tmp_path, engine):
                     arg=current_code_id,
                 )
                 search.fill("")
-                page.wait_for_function("""() =>
-                    document.querySelector('.ace-ht-row--current') !== window.__oldCurrentRow
+                current_row.wait_for()
+                assert page.evaluate("""() =>
+                    document.querySelector('.ace-ht-row--current') === window.__oldCurrentRow
                 """)
                 assert imported_row.get_attribute("aria-current") == "page"
                 assert page.locator('#code-sidebar .ace-ht-row[aria-current="page"]').count() == 1

@@ -60,6 +60,13 @@ class CodebookImportResult:
 _COLOUR_PALETTE_PATH = Path(__file__).resolve().parents[1] / "static" / "code_palette.json"
 
 
+def colour_version(codes: list[dict]) -> str:
+    """Identify the active code colours independently of names and counts."""
+    pairs = [(code["id"], code["colour"]) for code in codes
+             if code.get("kind") != "folder" and code.get("colour")]
+    return hashlib.sha256(json.dumps(pairs).encode()).hexdigest()
+
+
 def _load_colour_palette() -> list[tuple[str, str]]:
     raw = json.loads(_COLOUR_PALETTE_PATH.read_text(encoding="utf-8"))
     return [(item["hex"], item["label"]) for item in raw]

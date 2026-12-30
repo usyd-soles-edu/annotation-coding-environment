@@ -171,7 +171,7 @@
         class="ace-headless-tree-preview-title">Codebook</h2>
     <span class="ace-headless-tree-preview-state"
           data-headless-tree-status
-          aria-live="polite">Loading</span>
+          aria-live="polite">{% if not sidebar_payload %}Loading{% endif %}</span>
   </header>
   {% if codebook_mode != 'readonly' %}
   <div id="ace-code-create-actions"
@@ -181,6 +181,7 @@
   <div id="ace-headless-tree-mount"
        class="ace-headless-tree-mount"
        data-headless-tree-mount
+       {% if sidebar_payload %}data-tree-payload='{{ sidebar_payload | tojson }}'{% endif %}
        data-codebook-mode="{{ codebook_mode }}"
        role="tree"
        aria-label="Code list"

@@ -31,7 +31,7 @@
   let lastReviewFocus = null;
   let pendingMetadataSave = null;
   let inFlightMetadataSave = null;
-  let queuedMetadataSave = null;
+  const metadataQueue = [];
   let metadataRequestSequence = 0;
   let codeViewMode = "review";
 
@@ -167,7 +167,7 @@
     if (!editorHasDirtyValues()) return true;
     if (!confirmDiscardMetadataEdits()) return false;
     pendingMetadataSave = null;
-    queuedMetadataSave = null;
+    metadataQueue.length = 0;
     populateCodeEditor();
     return true;
   }
@@ -277,6 +277,7 @@
         }
       : null;
 
+    if (!sameCodeReload) clearMetadataError();
     renderFolderOptions();
     if (!codeNameInput || !codeFolderSelect || !codeDefinitionTextarea || !data?.code) {
       pendingMetadataSave = null;
@@ -383,7 +384,8 @@
       announce(nextMode === "edit" ? "Edit code details mode" : "Review excerpts mode");
     }
 
-    if (opts.restoreFocusId) {
+    // A slower refresh must not take focus from a control the user moved to.
+    if (opts.restoreFocusId && document.activeElement === document.body) {
       const focusTarget = document.getElementById(opts.restoreFocusId);
       if (focusTarget && typeof focusTarget.focus === "function") {
         focusTarget.focus({ preventScroll: true });
@@ -420,8 +422,21 @@
     return true;
   }
 
+  function setMetadataBusy(busy) {
+    const button = editPanelEl?.querySelector(".cv-save-button");
+    if (!button) return;
+    // Native disabling moves keyboard focus away from the submit button.
+    const alreadySubmitted = busy
+      && codeNameInput.value === submittedValue("name", data.code.name)
+      && codeDefinitionTextarea.value === submittedValue("definition", data.code.definition);
+    button.setAttribute("aria-disabled", String(alreadySubmitted));
+    button.textContent = alreadySubmitted ? "Saving…" : "Save changes";
+    editPanelEl.setAttribute("aria-busy", String(busy));
+  }
+
   function startMetadataSave(envelope) {
     inFlightMetadataSave = envelope;
+    setMetadataBusy(true);
     pendingMetadataSave = envelope;
     const requestValues = {
       codebook_mode: "audit",
@@ -429,12 +444,17 @@
       request_id: envelope.requestId,
       ...envelope.values,
     };
+    function onTransportError() {
+      if (!inFlightMetadataSave || inFlightMetadataSave.requestId !== envelope.requestId) return;
+      showMetadataError("Code details could not be saved. Try again.", envelope, true);
+      finishMetadataSave(envelope.requestId, false);
+    }
     if (window.htmx?.ajax) {
       window.htmx.ajax("PUT", envelope.path, {
         target: "#code-sidebar",
         swap: "none",
         values: requestValues,
-      });
+      })?.catch(onTransportError);
       return;
     }
     const headers = { "Content-Type": "application/x-www-form-urlencoded" };
@@ -446,18 +466,15 @@
     }).then((response) => {
       if (response.status === 409 && response.headers.get("X-Ace-Tab-Displaced") === "1") {
         inFlightMetadataSave = null;
-        queuedMetadataSave = null;
+        metadataQueue.length = 0;
         pendingMetadataSave = null;
+        setMetadataBusy(false);
         window.__aceMarkTabDisplaced?.();
         return;
       }
       if (!response.ok) throw new Error(`status ${response.status}`);
       finishMetadataSave(envelope.requestId, true);
-    }).catch(() => {
-      if (!inFlightMetadataSave || inFlightMetadataSave.requestId !== envelope.requestId) return;
-      showMetadataError("Code details could not be saved. Try again.", envelope, true);
-      finishMetadataSave(envelope.requestId, false);
-    });
+    }).catch(onTransportError);
   }
 
   function queueMetadataSave(path, values, savedKeys) {
@@ -470,7 +487,19 @@
     envelope.path = path;
     envelope.values = { ...values };
     if (inFlightMetadataSave) {
-      queuedMetadataSave = envelope;
+      // Folder moves and text edits use different endpoints. Only combine
+      // adjacent saves to the same endpoint, keeping the latest value per field.
+      const last = metadataQueue.at(-1);
+      if (last?.path === path) {
+        envelope.values = { ...last.values, ...envelope.values };
+        envelope.savedKeys = new Set([...last.savedKeys, ...envelope.savedKeys]);
+        for (const key of last.savedKeys) {
+          if (!savedKeys.includes(key)) envelope.submitted[key] = last.submitted[key];
+        }
+        metadataQueue.pop();
+      }
+      metadataQueue.push(envelope);
+      setMetadataBusy(true);
       return;
     }
     startMetadataSave(envelope);
@@ -480,10 +509,12 @@
     if (!inFlightMetadataSave || inFlightMetadataSave.requestId !== requestId) return;
     const completed = inFlightMetadataSave;
     inFlightMetadataSave = null;
-    if (succeeded) clearMetadataError();
-    else if (!queuedMetadataSave) pendingMetadataSave = completed;
-    const next = queuedMetadataSave;
-    queuedMetadataSave = null;
+    if (succeeded && completed.savedKeys.has("name") && completed.codeId === data?.code?.id) {
+      clearMetadataError();
+    }
+    if (!succeeded && !metadataQueue.length) pendingMetadataSave = completed;
+    const next = metadataQueue.shift();
+    if (!next) setMetadataBusy(false);
     if (next) {
       pendingMetadataSave = next;
       startMetadataSave(next);
@@ -497,17 +528,26 @@
     queueMetadataSave(`/api/codes/${data.code.id}`, values, savedKeys);
   }
 
+  // A user can revert an edit before the first response updates data.code.
+  // Compare against the last submitted value, including queued requests.
+  function submittedValue(key, baseline) {
+    for (const save of [...metadataQueue].reverse().concat(inFlightMetadataSave)) {
+      if (save?.codeId === data.code.id && save.savedKeys.has(key)) return save.submitted[key];
+    }
+    return baseline || "";
+  }
+
   function submitChangedCodeDetails() {
     if (!codeNameInput || !codeDefinitionTextarea || !data?.code) return false;
     const values = {};
     const savedKeys = [];
     const nextName = codeNameInput.value;
     const nextDefinition = codeDefinitionTextarea.value;
-    if (nextName !== (data.code.name || "")) {
+    if (nextName !== submittedValue("name", data.code.name)) {
       values.name = nextName;
       savedKeys.push("name");
     }
-    if (nextDefinition !== (data.code.definition || "")) {
+    if (nextDefinition !== submittedValue("definition", data.code.definition)) {
       values.definition = nextDefinition;
       savedKeys.push("definition");
     }
@@ -561,8 +601,9 @@
       detail.xhr.getResponseHeader("X-Ace-Tab-Displaced") === "1"
     ) {
       inFlightMetadataSave = null;
-      queuedMetadataSave = null;
+      metadataQueue.length = 0;
       pendingMetadataSave = null;
+      setMetadataBusy(false);
       window.__aceMarkTabDisplaced?.();
       return;
     }
@@ -598,12 +639,13 @@
     </div>`;
     }).join("");
   }
-  renderTracksFresh();
 
   // displayOrder drives both tracks order (left column) and table grouping.
   // Rebuilt whenever `sortBy` changes so the two columns read top-to-bottom
   // in the same order.
-  let displayOrder = computeDisplayOrder();
+  let displayOrder = [];
+  let tableScope = null;
+  let filterTimer;
 
   function indexSources(items) {
     const lookup = new Map();
@@ -616,36 +658,57 @@
 
   function bySrcIdx(idx) { return sourcesByIdx.get(idx); }
 
+  function sameExcerpts(previous, next) {
+    // The template and JSON endpoint serialise object keys in different orders.
+    return previous.length === next.length && previous.every((source, i) => {
+      const other = next[i];
+      return source.idx === other.idx && source.name === other.name
+        && source.excerpts.length === other.excerpts.length
+        && source.excerpts.every((excerpt, j) => {
+          const candidate = other.excerpts[j];
+          return excerpt.id === candidate.id && excerpt.start === candidate.start
+            && excerpt.end === candidate.end && excerpt.text === candidate.text
+            && excerpt.pos_pct === candidate.pos_pct && excerpt.width_pct === candidate.width_pct;
+        });
+    });
+  }
+
   function renderForData(newData) {
     const prevCode = data?.code || null;
+    const sameContent = tableScope !== null && prevCode?.id === newData.code.id
+      && sameExcerpts(sources, newData.sources);
     data = newData;
     sources = data.sources;
     sourcesByIdx = indexSources(sources);
 
-    // Reset selection / cursor / filter state
-    selectedSources.clear();
-    selectedExcerpt = null;
-    anchorIdx = null;
-    tracksCursorIdx = -1;
-    excerptsCursorId = null;
-    filterText = "";
-    if (searchEl) searchEl.value = "";
-    rememberedCursor.tracks = null;
-    rememberedCursor.excerpts = null;
-    clearTimeout(liveTimer);
+    // A metadata-only refresh must leave the reader's place and focus intact.
+    if (!sameContent) {
+      clearTimeout(filterTimer);
+      // Reset selection / cursor / filter state
+      selectedSources.clear();
+      selectedExcerpt = null;
+      anchorIdx = null;
+      tracksCursorIdx = -1;
+      excerptsCursorId = null;
+      filterText = "";
+      if (searchEl) searchEl.value = "";
+      rememberedCursor.tracks = null;
+      rememberedCursor.excerpts = null;
+      clearTimeout(liveTimer);
 
-    // Reset sort chip — every code switch goes back to source-order sort
-    sortBy = "source";
-    if (toolbarEl) {
-      toolbarEl.querySelectorAll("[data-sort]").forEach((c) =>
-        c.setAttribute("aria-pressed", c.dataset.sort === "source" ? "true" : "false"));
+      // Reset sort chip — every code switch goes back to source-order sort
+      sortBy = "source";
+      if (toolbarEl) {
+        toolbarEl.querySelectorAll("[data-sort]").forEach((c) =>
+          c.setAttribute("aria-pressed", c.dataset.sort === "source" ? "true" : "false"));
+      }
+
+      // Rebuild tracks DOM and recompute display order
+      renderTracksFresh();
+      displayOrder = computeDisplayOrder();
+      tableScope = null;
+      updateUI({ announce: false });
     }
-
-    // Rebuild tracks DOM and recompute display order
-    renderTracksFresh();
-    displayOrder = computeDisplayOrder();
-    renderTracks();
-    updateUI({ announce: false });
 
     // Header / title / colour
     const shell = document.getElementById("code-view");
@@ -731,6 +794,10 @@
       const visible = getVisibleSources();
       srcSet = displayOrder.filter((idx) => visible.has(idx));
     }
+
+    const scope = JSON.stringify([srcSet, selectedExcerpt, sortBy, filterText]);
+    if (scope === tableScope) return;
+    tableScope = scope;
 
     // Flatten to {src, excerpt, localIdx}
     let items = [];
@@ -1084,7 +1151,7 @@
 
     // Update context bar with "Excerpt N of M in <source>"
     const srcIdx = parseInt(target.dataset.srcIdx, 10);
-    const src = (data.sources || []).find((s) => s.idx === srcIdx);
+    const src = bySrcIdx(srcIdx);
     const srcName = (src && (src.name || src.display_id)) || `Source ${srcIdx}`;
     if (ctxEl) {
       ctxEl.innerHTML = `Excerpt <b>${idx + 1}</b> of <b>${rows.length}</b> in <b>${escapeHtml(srcName)}</b>`;
@@ -1211,13 +1278,12 @@
   if (searchEl) {
     searchEl.addEventListener("input", (evt) => {
       filterText = evt.target.value.trim();
-      updateUI(); // announce — filter changed, visible excerpt set updated
+      clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => updateUI(), 90);
     });
   }
 
   // --- Code metadata editor ---
-  populateCodeEditor();
-  setCodeViewMode("review", { focusName: false, skipDirtyCheck: true, announce: false });
 
   if (reviewModeBtn) {
     reviewModeBtn.addEventListener("click", () => {
@@ -1230,8 +1296,13 @@
     });
   }
   if (editPanelEl) {
+    editPanelEl.addEventListener("input", () => {
+      // Allow a new edit to be submitted while the previous save drains.
+      if (inFlightMetadataSave) setMetadataBusy(true);
+    });
     editPanelEl.addEventListener("submit", (evt) => {
       evt.preventDefault();
+      if (evt.submitter?.getAttribute("aria-disabled") === "true") return;
       submitChangedCodeDetails();
     });
     editPanelEl.addEventListener("keydown", (evt) => {
@@ -1326,7 +1397,7 @@
       if (row.hidden || row.style.display === "none" || row.getAttribute("aria-hidden") === "true") {
         return false;
       }
-      if (!isVisible(row)) return false;
+      // The tree mounts only expanded, matching rows. Its visibility was checked above.
       return true;
     });
   }
@@ -1343,14 +1414,46 @@
     moveCodebookCursor(row);
   }
 
-  const navAbort = { ctl: null, generation: 0 };
+  const navAbort = { ctl: null, generation: 0, codeId: null, pushHistory: false };
+  let activeTransition = null;
+  let previewTimer = null;
+  let previewRequest = null;
+
+  function stopOtherPreviews(codeId) {
+    clearTimeout(previewTimer);
+    if (previewRequest && previewRequest.id !== codeId) {
+      previewRequest.controller.abort();
+      if (dataCache.get(previewRequest.id) === previewRequest.promise) {
+        dataCache.delete(previewRequest.id);
+      }
+      previewRequest = null;
+    }
+  }
+
+  function showCodeLoading(loading) {
+    const indicator = document.getElementById("cv-load-status");
+    if (indicator) indicator.hidden = !loading;
+  }
 
   async function loadCode(codeId, opts) {
     opts = opts || {};
     const pushHistory = opts.pushHistory !== false;
     const forceReload = opts.forceReload === true;
     if (!codeId) return { cancelled: false };
+    if (!forceReload && navAbort.codeId === codeId) {
+      // Share the load, but let the latest action (including Back) own history.
+      navAbort.pushHistory = pushHistory;
+      return { cancelled: false };
+    }
+    if (!forceReload && codeId !== data.code.id && !confirmAndDiscardMetadataEdits()) {
+      return { cancelled: true };
+    }
+    stopOtherPreviews(forceReload ? null : codeId);
+    activeTransition?.skipTransition?.();
+    activeTransition = null;
+    showCodeLoading(false);
     if (!forceReload && codeId === data.code.id) {
+      navAbort.codeId = null;
       if (navAbort.ctl) navAbort.ctl.abort();
       navAbort.generation++;
       const currentUrl = `/code/${codeId}/view`;
@@ -1363,11 +1466,15 @@
       }
       return { cancelled: false };
     }
-    if (!forceReload && !confirmAndDiscardMetadataEdits()) return { cancelled: true };
     if (navAbort.ctl) navAbort.ctl.abort();
     const controller = new AbortController();
     const generation = ++navAbort.generation;
     navAbort.ctl = controller;
+    navAbort.codeId = codeId;
+    navAbort.pushHistory = pushHistory;
+    const loadingTimer = setTimeout(() => {
+      if (isCurrent()) showCodeLoading(true);
+    }, 180);
     const isCurrent = () => generation === navAbort.generation && !controller.signal.aborted;
     let json;
     try {
@@ -1396,20 +1503,30 @@
       // Fallback: full navigate so something still works on fetch failure.
       window.location.href = `/code/${codeId}/view`;
       return { cancelled: false };
+    } finally {
+      clearTimeout(loadingTimer);
+      if (isCurrent()) {
+        if (!json) navAbort.codeId = null;
+        showCodeLoading(false);
+      }
     }
     if (!isCurrent()) return { cancelled: false };
     const commitNavigation = () => {
       if (!isCurrent()) return;
+      const url = `/code/${codeId}/view`;
+      const shouldPush = navAbort.pushHistory && location.pathname !== url;
+      navAbort.codeId = null;
       renderForData(json);
-      if (pushHistory) {
-        history.pushState({ codeId }, "", `/code/${codeId}/view`);
+      if (shouldPush) {
+        history.pushState({ codeId }, "", url);
       } else {
-        history.replaceState({ codeId }, "", `/code/${codeId}/view`);
+        history.replaceState({ codeId }, "", url);
       }
     };
-    const useViewTransition = opts.viewTransition !== false;
+    const useViewTransition = opts.viewTransition !== false
+      && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (useViewTransition && typeof document.startViewTransition === "function") {
-      document.startViewTransition(commitNavigation);
+      activeTransition = document.startViewTransition(commitNavigation);
     } else {
       commitNavigation();
     }
@@ -1418,6 +1535,7 @@
 
   const dataCache = new Map(); // codeId -> Promise<data | null>
   const DATA_CACHE_MAX = 8;
+  dataCache.set(data.code.id, Promise.resolve(data));
 
   function _cacheTouch(codeId) {
     // Move to most-recent position by re-inserting. Map preserves insertion order
@@ -1437,17 +1555,25 @@
   }
 
   function prefetch(codeId) {
-    if (!codeId || codeId === data.code.id) return;
+    if (navAbort.codeId === codeId) return;
+    stopOtherPreviews(navAbort.codeId || codeId);
+    if (!codeId || codeId === data.code.id || navAbort.codeId) return;
     if (dataCache.has(codeId)) { _cacheTouch(codeId); return; }
-    const p = fetch(`/api/code/${codeId}/view-data`)
-      .then((r) => r.ok ? r.json() : null)
-      .catch(() => null)
-      .then((j) => {
-        if (j === null) dataCache.delete(codeId);
-        return j;
-      });
-    dataCache.set(codeId, p);
-    _cacheEvictIfFull();
+    previewTimer = setTimeout(() => {
+      if (dataCache.has(codeId) || navAbort.codeId || codeId === data.code.id) return;
+      const controller = new AbortController();
+      const promise = fetch(`/api/code/${codeId}/view-data`, { signal: controller.signal })
+        .then((r) => r.ok ? r.json() : null)
+        .catch(() => null)
+        .then((json) => {
+          if (previewRequest?.promise === promise) previewRequest = null;
+          if (json === null && dataCache.get(codeId) === promise) dataCache.delete(codeId);
+          return json;
+        });
+      previewRequest = { id: codeId, controller, promise };
+      dataCache.set(codeId, promise);
+      _cacheEvictIfFull();
+    }, 100);
   }
 
   function requestAuditUndo(redo) {
@@ -1516,7 +1642,9 @@
           && affectedCodeIds.includes(currentCodeId)
         )
       );
-    if (shouldReloadCurrent) {
+    // A newly inserted sidebar can already be interactive before the
+    // mutation settles. Never replace a newer navigation with that refresh.
+    if (shouldReloadCurrent && (!navAbort.codeId || navAbort.codeId === currentCodeId)) {
       preserveDirtyMetadataDraftForReload();
       dataCache.delete(currentCodeId);
       const reload = loadCode(currentCodeId, {

@@ -33,6 +33,7 @@ function makeHarness(initialCode) {
     codeDefinitionTextarea,
     pendingMetadataSave: null,
     renderFolderOptions() {},
+    clearMetadataError() {},
     document: { activeElement: null },
   };
   vm.createContext(context);
