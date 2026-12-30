@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from jinja2_fragments.fastapi import Jinja2Blocks
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import FileResponse
 
 if TYPE_CHECKING:
     from ace.services.importer import FolderImportManifest
@@ -473,24 +474,67 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # ---------------------------------------------------------------------------
 
 
-class _VersionedAssets(StaticFiles):
-    """Cache only URLs carrying the current file's content fingerprint."""
+def _asset_version(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+class _AssetVersions:
+    """Give templates a fresh URL after a live edit or in-place upgrade."""
 
     def __init__(self, directory: Path) -> None:
-        super().__init__(directory=str(directory))
-        self.versions = {
-            file.relative_to(directory).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()[:16]
+        self.files = {
+            file.relative_to(directory).as_posix(): file
             for folder in ("css", "js")
             for file in (directory / folder).iterdir()
             if file.suffix in {".css", ".js"}
         }
+        self._cache: dict[str, tuple[tuple[int, ...], str]] = {}
+
+    def get(self, name: str, default: str | None = None) -> str | None:
+        file = self.files.get(name)
+        if file is None:
+            return default
+        try:
+            stat = file.stat()
+            stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            cached = self._cache.get(name)
+            if cached and cached[0] == stamp:
+                return cached[1]
+            version = _asset_version(file.read_bytes())
+        except OSError:
+            return default
+        self._cache[name] = stamp, version
+        return version
+
+
+class _VersionedAssets(StaticFiles):
+    """Only mark a response immutable when the bytes match the requested URL."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory=str(directory))
+        self.versions = _AssetVersions(directory)
 
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
-        version = self.versions.get(Path(path).as_posix())
-        if version and scope.get("query_string") == f"v={version}".encode():
+        query = scope.get("query_string", b"")
+        if (
+            not isinstance(response, FileResponse)
+            or scope["method"] != "GET"
+            or not query.startswith(b"v=")
+            or "range" in Request(scope).headers
+            or Path(path).as_posix() not in self.versions.files
+        ):
+            return response
+
+        # FileResponse opens the path later. Hash and serve the same bytes so
+        # a replacement between the stat and the read cannot poison the cache.
+        data = await asyncio.to_thread(Path(response.path).read_bytes)
+        if query == f"v={_asset_version(data)}".encode():
             response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
-        return response
+        else:
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Length"] = str(len(data))
+        return Response(data, headers=response.headers)
 
 
 def create_app() -> FastAPI:

@@ -6,7 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import copy_context
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -25,14 +25,16 @@ class ProjectWorker:
         self._identity = None
         self.generation = 0
 
-    async def run(self, request, operation, /, *args, **kwargs):
+    async def run(self, request, operation, /, *args, selects_project=False, **kwargs):
         # Keep queue order even if a client disconnects during a running commit.
         context = copy_context()
         expected = request.scope.get("ace.project_generation", self.generation)
 
         def invoke():
             self._thread = threading.get_ident()
-            if expected != self.generation:
+            # Explicit opens choose their own destination. Edits, imports and
+            # requests for the current page still belong to the original file.
+            if not selects_project and expected != self.generation:
                 raise HTTPException(409, "The project changed. Reload before trying again.")
             tab = request.scope.get("ace.guarded_tab")
             state = request.app.state
@@ -89,11 +91,17 @@ class ProjectWorker:
                 self._conn.rollback()
 
 
-def project_operation(operation):
-    """FastAPI parses the request on the loop before dispatching synchronous work."""
+def project_operation(operation=None, *, selects_project=None):
+    """Decide whether an operation selects a project from FastAPI's parsed arguments."""
+    if operation is None:
+        return partial(project_operation, selects_project=selects_project)
+
     @wraps(operation)
     async def dispatch(*args, **kwargs):
         request = kwargs["request"] if "request" in kwargs else args[0]
-        return await request.app.state.project_worker.run(request, operation, *args, **kwargs)
+        selecting = selects_project is not None and selects_project(kwargs)
+        return await request.app.state.project_worker.run(
+            request, operation, *args, selects_project=selecting, **kwargs,
+        )
 
     return dispatch

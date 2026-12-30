@@ -232,11 +232,34 @@ def _clear_project_import_state(request: Request) -> None:
     _clear_tabular_import_stage(request)
 
 
-def _clear_project_transient_state(request: Request) -> None:
-    request.app.state.project_worker.close_connection()
-    request.app.state.coding_context_cache.close()
-    request.app.state.undo_managers.clear()
+def _activate_project(
+    request: Request, project_path: str, coder_id: str | None, *, created: bool = False,
+) -> None:
+    """Publish an opened project without discarding edits queued for the same file."""
+    state = request.app.state
+    stat = Path(project_path).stat()
+    file_id = (stat.st_dev, stat.st_ino)
+    changed = (
+        created
+        or state.project_path != project_path
+        or getattr(state, "project_file_id", file_id) != file_id
+        or getattr(state, "coder_id", None) != coder_id
+    )
+
+    # Retire previews and delayed cue lookups even on an explicit reopen.
     _clear_project_import_state(request)
+    state.project_worker.close_connection()
+    state.coding_context_cache.close()
+    if changed:
+        state.undo_managers.clear()
+        state.active_editor_tabs.clear_project(project_path)
+    state.project_path = project_path
+    state.project_file_id = file_id
+    state.coder_id = coder_id
+    if changed:
+        state.project_worker.generation += 1
+    state.active_projects.add(project_path)
+    remember_recent_project(request, project_path)
 
 
 from ace.routes.api_support import (
@@ -346,7 +369,7 @@ async def pick_files(accept: str | None = Form(default=None)):
 
 
 @router.post("/project/create")
-@project_operation
+@project_operation(selects_project=lambda values: not values["overwrite"])
 def project_create(
     request: Request,
     name: str = Form(...),
@@ -441,16 +464,7 @@ def project_create(
             conn.close()
             conn = None
 
-        project_path = str(file_path)
-        _clear_project_transient_state(request)
-        if getattr(request.app.state, "active_editor_tabs", None) is not None:
-            request.app.state.active_editor_tabs.clear_project(project_path)
-        request.app.state.project_path = project_path
-        if coder_id:
-            request.app.state.coder_id = coder_id
-        request.app.state.project_worker.generation += 1
-        request.app.state.active_projects.add(project_path)
-        remember_recent_project(request, project_path)
+        _activate_project(request, str(file_path), coder_id, created=True)
 
         return Response(
             status_code=200,
@@ -471,7 +485,7 @@ def project_create(
 
 
 @router.post("/project/open")
-@project_operation
+@project_operation(selects_project=lambda values: bool(values["path"]))
 def project_open(request: Request, path: str = Form(...)):
     """Open an existing .ace project file."""
     from ace.db.connection import open_project
@@ -500,23 +514,7 @@ def project_open(request: Request, path: str = Form(...)):
     finally:
         conn.close()
 
-    _clear_project_import_state(request)
-    previous_project = getattr(request.app.state, "project_path", None)
-    if previous_project != str(file_path):
-        request.app.state.undo_managers.clear()
-    if (
-        previous_project != str(file_path)
-        and getattr(request.app.state, "active_editor_tabs", None) is not None
-    ):
-        request.app.state.active_editor_tabs.clear_project(str(file_path))
-    request.app.state.project_worker.close_connection()
-    request.app.state.coding_context_cache.close()
-    request.app.state.project_path = str(file_path)
-    if coder_id:
-        request.app.state.coder_id = coder_id
-    request.app.state.project_worker.generation += 1
-    request.app.state.active_projects.add(str(file_path))
-    remember_recent_project(request, str(file_path))
+    _activate_project(request, str(file_path), coder_id)
 
     redirect = "/code" if has_sources else "/import"
     return Response(
