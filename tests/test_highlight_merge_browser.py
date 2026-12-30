@@ -1,4 +1,4 @@
-"""Long cross-paragraph highlights stay on text lines in every web engine."""
+"""Browser regressions for coding highlights and linked sentences."""
 
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,6 +29,63 @@ def _serve_from_test_client(client, route):
         status=response.status_code,
         headers=dict(response.headers), body=response.content,
     )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_linked_sentence_highlight_fades_without_moving_focus(tmp_path, engine, motion):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    project = tmp_path / "linked.ace"
+    conn = create_project(str(project), "Linked highlight")
+    coder_id = list_coders(conn)[0]["id"]
+    text = "\n\n".join(f"Paragraph {i} has a sentence." for i in range(80))
+    add_source(conn, "S1", text, "row")
+    conn.close()
+
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+        app.state.project_path = str(project)
+        app.state.coder_id = coder_id
+        with sync_api.sync_playwright() as playwright:
+            browser = getattr(playwright, engine).launch()
+            try:
+                page = browser.new_page(reduced_motion=motion)
+                page.route("http://127.0.0.1:8080/**",
+                           lambda route: _serve_from_test_client(client, route))
+                # Sample only the fade out. An entrance transition must not
+                # mask a highlight that disappears in one frame.
+                page.add_init_script("""document.addEventListener('DOMContentLoaded', () => {
+                    const sentence = document.querySelector('.ace-flash-sentence');
+                    const colours = [];
+                    function sample() {
+                        const colour = getComputedStyle(sentence).backgroundColor;
+                        const active = sentence.classList.contains('ace-flash-sentence');
+                        if (active) colours[0] = colour;
+                        else if (colour !== colours.at(-1)) colours.push(colour);
+                        if (active || sentence.getAnimations().length) {
+                            requestAnimationFrame(sample);
+                        } else {
+                            window.flashColours = colours;
+                        }
+                    }
+                    sample();
+                })""")
+                offset = text.index("Paragraph 60") + 3
+                page.goto(f"http://127.0.0.1:8080/code?index=0&highlight={offset}")
+                page.wait_for_function("window.flashColours", timeout=5000)
+                colours = page.evaluate("window.flashColours")
+                assert colours[0] != colours[-1]
+                assert colours[-1] == "rgba(0, 0, 0, 0)"
+                if motion == "reduce":
+                    assert len(colours) == 2
+                else:
+                    assert len(colours) > 2
+                focused = page.locator(".ace-sentence--focused")
+                assert focused.inner_text() == "Paragraph 60 has a sentence."
+                sync_api.expect(focused).to_be_in_viewport()
+            finally:
+                browser.close()
 
 
 def _highlight_geometry(tmp_path, engine, text, *, fractional_line_height=False):
