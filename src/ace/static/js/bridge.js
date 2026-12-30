@@ -2057,9 +2057,9 @@
 
   function _updateSourceMarker(blob, source, marker, active) {
     const state = _aceSourceGridState;
+    // As with count patches, keep the live change in memory and invalidate
+    // the server snapshot without serialising the entire source list.
     delete blob.dataset.snapshotVersion;
-    state.sourceDataText = JSON.stringify(state.sources);
-    blob.textContent = state.sourceDataText;
     state.tilesEl?.querySelector(`[data-source-index="${source.index}"]`)
       ?.classList.toggle(marker, active);
     state.refreshMarkers?.();
@@ -2563,7 +2563,11 @@
       } else if (codingTarget) {
         _syncCodeCounts();
       }
-      _rerenderSourceGridIfPresent();
+      // Flag responses only announce the change. beforeOnLoad already
+      // patched the tile and sparkline without replacing either.
+      if (evt.detail.requestConfig?.path !== "/api/code/flag") {
+        _rerenderSourceGridIfPresent();
+      }
     }
 
     // Auto-open dialogs

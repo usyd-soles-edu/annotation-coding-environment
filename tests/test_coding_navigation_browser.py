@@ -465,18 +465,29 @@ def test_flag_and_navigation_responses_keep_source_consistent(
                     )
                     assert "Second source text." in await page.locator("#text-panel").inner_text()
                     assert await page.locator("#nav-flag-btn").get_attribute("aria-pressed") == "false"
-                    assert await page.evaluate("""() => {
-                        const sources = JSON.parse(document.getElementById('ace-sources-data').textContent);
-                        return sources[0].flagged;
-                    }""") == bool(flag_clicks % 2)
-                    assert ("flagged" in (
-                        await page.locator('.ace-grid-tile[data-source-index="0"]').get_attribute("class")
-                    ).split()) == bool(flag_clicks % 2)
+                    # A late flag can supersede the server snapshot. The live
+                    # marker must survive a redraw without reparsing stale JSON.
+                    first_tile = page.locator('.ace-grid-tile[data-source-index="0"]')
+                    flagged = bool(flag_clicks % 2)
+                    assert ("flagged" in (await first_tile.get_attribute("class")).split()) == flagged
+                    await page.evaluate("window._aceRenderSourceGrid()")
+                    assert ("flagged" in (await first_tile.get_attribute("class")).split()) == flagged
                     assert await page.locator("#note-textarea").input_value() == "B note pending"
                     await page.wait_for_function(
                         "document.getElementById('note-status')?.textContent.includes('Saved')",
                         timeout=5000,
                     )
+                    # The next navigation must fetch an up-to-date snapshot.
+                    snapshot = page.locator("#ace-sources-data")
+                    assert await snapshot.get_attribute("data-snapshot-version") is None
+                    await page.evaluate("window.aceNavigate(0)")
+                    await page.wait_for_function(
+                        "window.__aceCurrentIndex === 0 && !document.body.dataset.aceNavigating",
+                        timeout=5000,
+                    )
+                    assert await snapshot.evaluate("el => JSON.parse(el.textContent)[0].flagged") == flagged
+                    flag_button = page.locator("#nav-flag-btn")
+                    assert await flag_button.get_attribute("aria-pressed") == str(flagged).lower()
                     with sqlite3.connect(project) as stored:
                         assert stored.execute(
                             "SELECT flagged FROM assignment WHERE source_id = ? AND coder_id = ?",

@@ -81,26 +81,53 @@ def test_sparkline_shows_flag_and_note_positions(tmp_path, engine):
                     assert f"M{x},34v5" in note_path.get_attribute("d")
 
                 page.evaluate("window.aceOpenNoteRead(); window.aceEnterEditMode()")
+                # Let the first resize finish before tracking the live map.
+                page.evaluate("""async () => {
+                    await new Promise(done => requestAnimationFrame(() =>
+                        requestAnimationFrame(done)));
+                    window.mapNodes = [
+                        document.getElementById('text-panel'),
+                        document.querySelector('.ace-grid-tile.active'),
+                        document.querySelector('#ace-grid-spark svg'),
+                        document.querySelector('.spark-line'),
+                        document.querySelector('.spark-playhead'),
+                        document.getElementById('ace-sources-data').firstChild,
+                    ];
+                    window.settledFlags = 0;
+                    document.addEventListener('htmx:afterSettle', event => {
+                        if (event.detail.requestConfig?.path === '/api/code/flag') {
+                            window.settledFlags++;
+                        }
+                    });
+                }""")
                 page.locator("#note-textarea").fill("A new note")
                 page.wait_for_function(
                     "document.getElementById('ace-grid-spark').getAttribute('aria-label').includes('3 with notes')"
                 )
                 assert note_path.get_attribute("d").count("M") == 3
+                assert page.locator(".ace-grid-tile.active.note").count() == 1
+                assert page.evaluate("window.mapNodes.every(node => node.isConnected)")
+                assert page.locator("#ace-sources-data").get_attribute("data-snapshot-version") is None
                 page.locator("#note-textarea").fill("")
                 page.wait_for_function(
                     "document.getElementById('ace-grid-spark').getAttribute('aria-label').includes('2 with notes')"
                 )
                 assert note_path.get_attribute("d").count("M") == 2
-                page.evaluate("window.__flagTextPanel = document.getElementById('text-panel')")
                 page.locator("#nav-flag-btn").click()
-                page.wait_for_function(
-                    "document.getElementById('ace-grid-spark').getAttribute('aria-label').includes('3 flagged')"
-                )
+                page.wait_for_function("window.settledFlags === 1", timeout=5000)
+                assert "3 flagged" in spark.get_attribute("aria-label")
                 assert flag_path.get_attribute("d").count("M") == 3
-                assert page.evaluate(
-                    "document.getElementById('text-panel') === window.__flagTextPanel"
-                )
+                assert page.locator(".ace-grid-tile.active.flagged").count() == 1
+                assert page.evaluate("window.mapNodes.every(node => node.isConnected)")
                 assert page.locator("#nav-flag-btn [data-flag-label]").inner_text() == "⚑ Flagged"
+
+                page.locator(".ace-sentence").first.click()
+                page.keyboard.press("Shift+KeyF")
+                page.wait_for_function("window.settledFlags === 2", timeout=5000)
+                assert "2 flagged" in spark.get_attribute("aria-label")
+                assert flag_path.get_attribute("d").count("M") == 2
+                assert page.locator(".ace-grid-tile.active.flagged").count() == 0
+                assert page.evaluate("window.mapNodes.every(node => node.isConnected)")
 
                 # A very large corpus still produces at most one marker per
                 # pixel column, rather than thousands of SVG elements.
