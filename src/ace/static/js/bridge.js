@@ -1010,7 +1010,7 @@
 
   function _flashCodeRow(codeId) {
     document.querySelectorAll(
-      `#ace-headless-tree-mount .ace-ht-row[data-code-id="${codeId}"]`
+      `#ace-headless-tree-mount .ace-ht-row[data-code-id="${CSS.escape(codeId)}"]`
     ).forEach(function (r) {
       r.classList.add("ace-code-row--flash");
       setTimeout(function () { r.classList.remove("ace-code-row--flash"); }, 300);
@@ -2436,6 +2436,8 @@
     if (window.__aceEditorTabId) {
       evt.detail.headers["X-Ace-Tab-Id"] = window.__aceEditorTabId;
     }
+    const colours = document.getElementById("code-colours")?.dataset.version;
+    if (colours) evt.detail.headers["X-Ace-Colours"] = colours;
     if (_countInvalidationGeneration > _countRefreshGeneration) {
       evt.detail.headers["X-Ace-Counts-Dirty"] = String(_countInvalidationGeneration);
     }
@@ -2628,7 +2630,7 @@
   function _findCodebookItemRow(itemId) {
     if (!itemId) return null;
     const controller = _getSidebarTreeController();
-    const selector = `.ace-ht-row[data-item-id="${itemId}"]`;
+    const selector = `.ace-ht-row[data-item-id="${CSS.escape(itemId)}"]`;
     return controller?.rootElement?.()?.querySelector(selector) ||
       document.querySelector(`#ace-headless-tree-mount ${selector}`);
   }

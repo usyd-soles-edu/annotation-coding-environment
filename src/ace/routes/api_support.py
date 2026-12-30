@@ -1050,7 +1050,7 @@ def _inject_oob(html: str, element_id: str) -> str:
     return html.replace(f'id="{element_id}"', f'id="{element_id}" hx-swap-oob="outerHTML"', 1)
 
 
-def _render_colour_style_oob(codes: list[dict]) -> str:
+def _render_colour_style_oob(codes: list[dict], client_version: str = "") -> str:
     """Generate <style> block with per-code CSS classes and SVG rect fill rules.
 
     Emits three rules per code:
@@ -1058,6 +1058,11 @@ def _render_colour_style_oob(codes: list[dict]) -> str:
     - rect.ace-hl-{cid}: fill for annotation highlight rects in the SVG overlay
     - rect.ace-flash-{cid}: fill for temporary chip-click flash rects
     """
+    from ace.models.codebook import colour_version
+
+    version = colour_version(codes)
+    if version == client_version:
+        return ""
     parts = []
     for code in codes:
         # Folders carry colour='' (NOT NULL column); skip them — only kind='code'
@@ -1078,7 +1083,7 @@ def _render_colour_style_oob(codes: list[dict]) -> str:
             f"rect.ace-flash-{cid} {{"
             f" fill: rgba({r},{g},{b},0.70); }}"
         )
-    return f'<style id="code-colours" hx-swap-oob="outerHTML">{chr(10).join(parts)}</style>'
+    return f'<style id="code-colours" data-version="{version}" hx-swap-oob="outerHTML">{chr(10).join(parts)}</style>'
 
 
 def _render_ann_data_oob(ctx: dict) -> str:
@@ -1166,9 +1171,10 @@ def _render_full_coding_oob(
     inspector_html = render_block(templates.env, "coding.html", "right_inspector", ctx)
     parts.append(_inject_oob(inspector_html, "ace-right-inspector"))
     if include_sidebar:
+        ctx["sidebar_payload"] = _codebook_tree_payload(ctx["tree_codes"], ctx["code_counts_by_id"])
         block_html = render_block(templates.env, "coding.html", "code_sidebar", ctx)
         parts.append(_inject_oob(block_html, "code-sidebar"))
-    parts.append(_render_colour_style_oob(ctx["codes"]))
+    parts.append(_render_colour_style_oob(ctx["codes"], request.headers.get("x-ace-colours", "")))
     parts.append(_render_ann_data_oob(ctx))
     if client_source_snapshot != ctx["sources_snapshot_version"]:
         parts.append(_render_sources_data_oob(ctx))
@@ -1293,6 +1299,7 @@ def _render_audit_code_sidebar(
         "codebook_mode": "audit",
         "current_code_id": current_code_id,
     }
+    ctx["sidebar_payload"] = _codebook_tree_payload(ctx["tree_codes"], ctx["code_counts_by_id"])
     return render_block(templates.env, "code_view.html", "code_sidebar", ctx)
 
 
@@ -1301,7 +1308,8 @@ def _render_codebook_mutation_response(
     conn,
     coder_id: str,
     *,
-    coding_content: str,
+    current_index: int,
+    sidebar_only: bool = False,
     mode: str = "coding",
     current_code_id: str | None = None,
     affected_code_ids: list[str] | None = None,
@@ -1341,7 +1349,8 @@ def _render_codebook_mutation_response(
         audit_headers["HX-Reswap"] = "none"
         return HTMLResponse(content, headers=audit_headers)
 
-    return HTMLResponse(coding_content + status_html, headers=headers)
+    render = _render_code_sidebar if sidebar_only else _render_full_coding_oob
+    return HTMLResponse(render(request, conn, coder_id, current_index) + status_html, headers=headers)
 
 
 def _annotation_only_response(
@@ -1418,7 +1427,7 @@ def _annotation_only_response(
     parts = [
         _inject_oob(applied_html, "ace-applied-codes-panel"),
         _inject_oob(applied_rail_html, "ace-applied-codes-rail"),
-        _render_colour_style_oob(ctx["codes"]),
+        _render_colour_style_oob(ctx["codes"], request.headers.get("x-ace-colours", "")),
         _render_ann_data_oob(ctx),
     ]
     if full_refresh:
@@ -1580,7 +1589,7 @@ def _build_undo_response(
             request,
             conn,
             coder_id,
-            coding_content="",
+            current_index=current_index,
             mode=mode,
             current_code_id=current_code_id,
             affected_code_ids=mutation_kwargs["affected_code_ids"],
@@ -1628,12 +1637,13 @@ def _build_undo_response(
 
 def _render_code_sidebar(request: Request, conn, coder_id: str, current_index: int) -> str:
     """Render just the code sidebar block."""
-    from ace.routes.pages import _coding_context
+    from ace.routes.pages import _global_coding_context
     from jinja2_fragments import render_block
 
     templates = request.app.state.templates
     project_path = request.app.state.project_path
-    ctx = _coding_context(conn, coder_id, current_index, project_path=project_path)
+    ctx = _global_coding_context(conn, coder_id, project_path=project_path)
+    ctx["sidebar_payload"] = _codebook_tree_payload(ctx["tree_codes"], ctx["code_counts_by_id"])
     ctx["request"] = request
     return render_block(templates.env, "coding.html", "code_sidebar", ctx)
 

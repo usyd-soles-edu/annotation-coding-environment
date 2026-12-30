@@ -72,7 +72,7 @@
   } catch (_) {}
 </script>
 <link rel="stylesheet" href="/static/css/coding.css?v={{ (asset_versions|default({})).get('css/coding.css', '') }}">
-<style id="code-colours">
+<style id="code-colours" data-version="{{ colour_version }}">
 {% for code in codes %}
 {% if code["kind"] == "code" %}
 .ace-code-{{ code["id"] }} {
