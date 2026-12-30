@@ -40,6 +40,7 @@
   // previous poll instead of racing two polls on app.state.agreement_progress.
   var _agreementPoll = null;
   var _agreementSelectedPaths = [];
+  var _activeAgreementPicker = null;
   var _agreementPreviewSeq = 0;
   var _agreementPreviewPending = false;
   var _agreementPreviewSettling = false;
@@ -230,6 +231,8 @@
       state = _agreementReviewState;
     }
     var results = document.getElementById("agreement-results");
+    // A restored panel can start a new selection before the old requests finish.
+    _activeAgreementPicker = null;
     ++_agreementPreviewSeq;
     var hadActiveCompute = _activeAgreementComputeSeq !== 0;
     var cancelledComputeSeq = _activeAgreementComputeSeq;
@@ -588,10 +591,10 @@
     }
   });
 
-  var pickingFiles = false;
   window.acePickAndCompute = function() {
-    if (pickingFiles || _agreementPreviewPending) return;
-    pickingFiles = true;
+    if (_activeAgreementPicker || _agreementPreviewPending) return;
+    var picker = {};
+    _activeAgreementPicker = picker;
     var choose = document.querySelector("[data-agreement-pick-start], [data-agreement-choose-again], [data-agreement-pick-results]");
     var label = choose?.querySelector("span") || choose;
     var original = label?.textContent;
@@ -610,6 +613,7 @@
         return r.json();
       })
       .then(function(data) {
+        if (_activeAgreementPicker !== picker) return;
         if (!data.paths || data.paths.length < 2) {
           _focusAgreementChoose();
           return;
@@ -617,15 +621,19 @@
         if (label) label.textContent = "Checking files…";
         return fetch("/api/agreement/clear", { method: "POST" })
           .then(function (clearResponse) {
+            if (_activeAgreementPicker !== picker) return;
             if (!clearResponse.ok) {
               return _agreementResponseError(clearResponse, "Could not clear cached agreement results");
             }
             return _renderAgreementPreview(data.paths);
           });
       })
-      .catch(_showGenericAgreementError)
+      .catch(function(error) {
+        if (_activeAgreementPicker === picker) _showGenericAgreementError(error);
+      })
       .finally(function() {
-        pickingFiles = false;
+        if (_activeAgreementPicker !== picker) return;
+        _activeAgreementPicker = null;
         if (!choose?.isConnected) return;
         choose.disabled = false;
         choose.removeAttribute("aria-busy");

@@ -1041,6 +1041,64 @@ def test_agreement_can_retry_a_superseded_preview(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("delayed,status", [
+    ("native/pick-files", 200),
+    ("agreement/clear", 204),
+    ("agreement/clear", 503),
+    ("agreement/preview", 503),
+])
+def test_back_during_file_selection_releases_only_the_old_picker(
+    agreement_browser, client_with_agreement_files, delayed, status,
+):
+    page = agreement_browser
+    _, paths = client_with_agreement_files
+    page.locator("[data-agreement-pick-start]").click()
+    compute = page.locator("[data-agreement-compute]")
+    compute.click()
+    different = page.locator("[data-agreement-pick-results]")
+    different.wait_for()
+
+    # Back restores the review while the next selection is still in flight.
+    previous = []
+    url = f"**/api/{delayed}"
+    page.route(url, lambda route: previous.append(route), times=1)
+    with page.expect_request(url):
+        different.click()
+    page.go_back()
+    choose = page.locator("[data-agreement-choose-again]")
+    choose.wait_for()
+    assert choose.is_enabled()
+
+    requests = []
+    page.on("request", lambda req: requests.append(req.url.rsplit("/api/", 1)[-1]))
+    current = []
+    picker = "**/api/native/pick-files"
+    page.route(picker, lambda route: current.append(route))
+    with page.expect_request(picker):
+        if delayed == "agreement/clear":
+            page.keyboard.press("f")
+        else:
+            choose.click()
+
+    # A late selection or error must not replace the review or unlock the new picker.
+    with page.expect_response(url) as stale:
+        if delayed == "native/pick-files":
+            previous[0].fulfill(json={"paths": paths[::-1]})
+        else:
+            previous[0].fulfill(status=status)
+    assert stale.value.status == status
+    page.keyboard.press("f")
+    assert choose.is_disabled()
+    with page.expect_response("**/api/agreement/preview"):
+        current[0].fulfill(json={"paths": paths})
+    assert len(current) == 1
+    compute.click()
+    different.wait_for()
+    assert requests.count("agreement/clear") == 1
+    assert requests.count("agreement/preview") == 1
+
+
+@pytest.mark.slow
 def test_agreement_failed_comparison_stops_polling_and_restores_review(agreement_browser):
     page = agreement_browser
     picks, polls = [], []
