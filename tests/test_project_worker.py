@@ -26,45 +26,132 @@ def _project(path):
         return coder, source, code
 
 
-def test_switch_keeps_loop_responsive_and_rejects_queued_edit(tmp_path, monkeypatch):
-    first, second = tmp_path / "first.ace", tmp_path / "second.ace"
-    coder, _, _ = _project(first)
-    _project(second)
+def _queue_during_open(client, monkeypatch, path, next_request, *, by_link=False, on_queued=None):
+    """Hold the first open until the next request has reached the worker queue."""
     started, release, queued = threading.Event(), threading.Event(), threading.Event()
     original = connection.open_project
+    worker = client.app.state.project_worker
+    run = worker.run
 
-    def paused(path):
+    def paused(target):
         started.set()
         assert release.wait(10)
-        return original(path)
+        return original(target)
+
+    async def tracked(*args, **kwargs):
+        if started.is_set():
+            queued.set()
+        return await run(*args, **kwargs)
 
     monkeypatch.setattr(connection, "open_project", paused)
-    with TestClient(create_app()) as client, ThreadPoolExecutor(3) as pool:
-        state = client.app.state
-        state.project_path, state.coder_id = str(first), coder
-        run = state.project_worker.run
-
-        async def tracked(request, operation, /, *args, **kwargs):
-            if operation.__name__ == "flag_route":
-                queued.set()
-            return await run(request, operation, *args, **kwargs)
-
-        monkeypatch.setattr(state.project_worker, "run", tracked)
-        switch = pool.submit(client.post, "/api/project/open", data={"path": str(second)})
+    monkeypatch.setattr(worker, "run", tracked)
+    with ThreadPoolExecutor(3) as pool:
+        if by_link:
+            switch = pool.submit(client.get, "/code", params={"open": str(path)})
+        else:
+            switch = pool.submit(client.post, "/api/project/open", data={"path": str(path)})
         try:
             assert started.wait(3)
-            edit = pool.submit(client.post, "/api/code/flag", data={"source_index": 0})
+            pending = pool.submit(next_request)
             assert queued.wait(3)
+            if on_queued is not None:
+                on_queued()
             progress = pool.submit(client.get, "/api/import/progress")
             assert progress.result(3).json() == {"error": "Import job not found"}
-            assert not edit.done()
+            assert not pending.done()
         finally:
             release.set()
         assert switch.result(5).status_code == 200
-        assert edit.result(5).status_code == 409
+        return pending.result(5)
+
+
+@pytest.mark.parametrize("action", ["edit", "current-page", "overwrite"])
+def test_switch_keeps_loop_responsive_and_rejects_stale_requests(tmp_path, monkeypatch, action):
+    first, second = tmp_path / "first.ace", tmp_path / "second.ace"
+    coder, _, _ = _project(first)
+    _project(second)
+    with TestClient(create_app()) as client:
+        client.app.state.project_path, client.app.state.coder_id = str(first), coder
+
+        def stale_request():
+            if action == "current-page":
+                return client.get("/code")
+            if action == "overwrite":
+                return client.post("/api/project/create", data={
+                    "path": str(second), "name": "Replacement", "overwrite": True,
+                })
+            return client.post("/api/code/flag")
+
+        response = _queue_during_open(client, monkeypatch, second, stale_request)
+        assert response.status_code == 409
+        assert client.app.state.project_path == str(second)
     for path in (first, second):
         with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute("SELECT name FROM project").fetchone() == (path.stem,)
             assert conn.execute("SELECT flagged FROM assignment").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("action", ["open", "link", "create"])
+def test_explicit_project_selection_waits_its_turn(tmp_path, monkeypatch, action):
+    first, second = tmp_path / "first.ace", tmp_path / "second.ace"
+    _project(first)
+    if action != "create":
+        _project(second)
+    with TestClient(create_app()) as client:
+        def select_second():
+            if action == "link":
+                return client.get("/code", params={"open": str(second)})
+            if action == "create":
+                return client.post("/api/project/create", data={"path": str(second), "name": "Next"})
+            return client.post("/api/project/open", data={"path": str(second)})
+
+        result = _queue_during_open(client, monkeypatch, first, select_second)
+        assert result.status_code == 200
+        assert client.app.state.project_path == str(second)
+
+
+@pytest.mark.parametrize("by_link", [False, True])
+@pytest.mark.parametrize("replace", [False, True])
+def test_queued_edit_requires_the_same_file_on_reopen(tmp_path, monkeypatch, by_link, replace):
+    path = tmp_path / "current.ace"
+    _project(path)
+    with TestClient(create_app()) as client:
+        assert client.post("/api/project/open", data={"path": str(path)}).status_code == 200
+        if replace:
+            # A restored copy has the same path, coder and project IDs.
+            replacement = tmp_path / "restored.ace"
+            shutil.copyfile(path, replacement)
+            replacement.replace(path)
+        edit = _queue_during_open(
+            client, monkeypatch, path, lambda: client.post("/api/code/flag"), by_link=by_link,
+        )
+        assert edit.status_code == (409 if replace else 200)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT flagged FROM assignment").fetchone() == (int(not replace),)
+
+
+def test_reopen_rechecks_queued_edits_after_another_tab_takes_over(tmp_path, monkeypatch):
+    path = tmp_path / "current.ace"
+    _project(path)
+    claim = "/api/runtime/editor-tab/claim"
+    with TestClient(create_app()) as client:
+        client.post("/api/project/open", data={"path": str(path)})
+        assert client.post(claim, data={"tab_id": "tab-a"}).json()["active"]
+
+        def take_over():
+            result = client.post(claim, data={"tab_id": "tab-b", "force": True})
+            assert result.json()["owner"] == "tab-b"
+
+        edit = _queue_during_open(
+            client, monkeypatch, path,
+            lambda: client.post("/api/code/flag", headers={"X-Ace-Tab-Id": "tab-a"}),
+            on_queued=take_over,
+        )
+        assert edit.status_code == 409
+        assert edit.headers["X-Ace-Tab-Displaced"] == "1"
+        assert edit.headers["HX-Reswap"] == "none"
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT flagged FROM assignment").fetchone() == (0,)
 
 
 @pytest.mark.parametrize("action", ["switch", "reopen", "close"])

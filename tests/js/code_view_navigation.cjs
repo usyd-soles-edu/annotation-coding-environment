@@ -85,6 +85,34 @@ async function main() {
     await Promise.all([first, second]);
     assert.equal(calls, 1);
     assert.deepEqual(h.renders, ["A"]);
+    assert.deepEqual(h.historyCalls, [["push", "/code/A/view"]]);
+  }
+
+  // Back can reach the same code as a pending click. Pushing it again
+  // would erase the Forward entry for the code the user just left.
+  {
+    const pending = deferred();
+    let calls = 0;
+    const h = harness(() => { calls++; return pending.promise; });
+    const click = h.context.loadCode("A");
+    h.location.pathname = h.location.href = "/code/A/view";
+    h.listeners.get("popstate")();
+    pending.resolve({ ok: true, json: async () => viewData("A") });
+    await click;
+    assert.equal(calls, 1);
+    assert.deepEqual(h.renders, ["A"]);
+    assert.deepEqual(h.historyCalls, [["replace", "/code/A/view"]]);
+  }
+
+  // An explicit selection can also join a pending replacement before it paints.
+  {
+    const callbacks = [];
+    const h = harness(async () => ({ ok: true, json: async () => viewData("A") }), callbacks);
+    await h.context.loadCode("A", { pushHistory: false });
+    await h.context.loadCode("A", { pushHistory: true });
+    assert.equal(callbacks.length, 1);
+    callbacks[0]();
+    assert.deepEqual(h.historyCalls, [["push", "/code/A/view"]]);
   }
 
   // A prefetched response can settle after a newer code has rendered.

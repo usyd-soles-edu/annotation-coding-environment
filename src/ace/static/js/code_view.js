@@ -384,7 +384,8 @@
       announce(nextMode === "edit" ? "Edit code details mode" : "Review excerpts mode");
     }
 
-    if (opts.restoreFocusId) {
+    // A slower refresh must not take focus from a control the user moved to.
+    if (opts.restoreFocusId && document.activeElement === document.body) {
       const focusTarget = document.getElementById(opts.restoreFocusId);
       if (focusTarget && typeof focusTarget.focus === "function") {
         focusTarget.focus({ preventScroll: true });
@@ -424,10 +425,12 @@
   function setMetadataBusy(busy) {
     const button = editPanelEl?.querySelector(".cv-save-button");
     if (!button) return;
-    button.disabled = busy
+    // Native disabling moves keyboard focus away from the submit button.
+    const alreadySubmitted = busy
       && codeNameInput.value === submittedValue("name", data.code.name)
       && codeDefinitionTextarea.value === submittedValue("definition", data.code.definition);
-    button.textContent = busy ? "Saving…" : "Save changes";
+    button.setAttribute("aria-disabled", String(alreadySubmitted));
+    button.textContent = alreadySubmitted ? "Saving…" : "Save changes";
     editPanelEl.setAttribute("aria-busy", String(busy));
   }
 
@@ -1295,10 +1298,11 @@
   if (editPanelEl) {
     editPanelEl.addEventListener("input", () => {
       // Allow a new edit to be submitted while the previous save drains.
-      if (inFlightMetadataSave) editPanelEl.querySelector(".cv-save-button").disabled = false;
+      if (inFlightMetadataSave) setMetadataBusy(true);
     });
     editPanelEl.addEventListener("submit", (evt) => {
       evt.preventDefault();
+      if (evt.submitter?.getAttribute("aria-disabled") === "true") return;
       submitChangedCodeDetails();
     });
     editPanelEl.addEventListener("keydown", (evt) => {
@@ -1410,7 +1414,7 @@
     moveCodebookCursor(row);
   }
 
-  const navAbort = { ctl: null, generation: 0, codeId: null };
+  const navAbort = { ctl: null, generation: 0, codeId: null, pushHistory: false };
   let activeTransition = null;
   let previewTimer = null;
   let previewRequest = null;
@@ -1436,7 +1440,11 @@
     const pushHistory = opts.pushHistory !== false;
     const forceReload = opts.forceReload === true;
     if (!codeId) return { cancelled: false };
-    if (!forceReload && navAbort.codeId === codeId) return { cancelled: false };
+    if (!forceReload && navAbort.codeId === codeId) {
+      // Share the load, but let the latest action (including Back) own history.
+      navAbort.pushHistory = pushHistory;
+      return { cancelled: false };
+    }
     if (!forceReload && codeId !== data.code.id && !confirmAndDiscardMetadataEdits()) {
       return { cancelled: true };
     }
@@ -1463,6 +1471,7 @@
     const generation = ++navAbort.generation;
     navAbort.ctl = controller;
     navAbort.codeId = codeId;
+    navAbort.pushHistory = pushHistory;
     const loadingTimer = setTimeout(() => {
       if (isCurrent()) showCodeLoading(true);
     }, 180);
@@ -1504,12 +1513,14 @@
     if (!isCurrent()) return { cancelled: false };
     const commitNavigation = () => {
       if (!isCurrent()) return;
+      const url = `/code/${codeId}/view`;
+      const shouldPush = navAbort.pushHistory && location.pathname !== url;
       navAbort.codeId = null;
       renderForData(json);
-      if (pushHistory) {
-        history.pushState({ codeId }, "", `/code/${codeId}/view`);
+      if (shouldPush) {
+        history.pushState({ codeId }, "", url);
       } else {
-        history.replaceState({ codeId }, "", `/code/${codeId}/view`);
+        history.replaceState({ codeId }, "", url);
       }
     };
     const useViewTransition = opts.viewTransition !== false

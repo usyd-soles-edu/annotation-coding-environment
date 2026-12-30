@@ -98,7 +98,8 @@ def test_audit_save_order_and_ownership(tmp_path, engine, scenario):
                         ).fetchone() == (expected, folder_id, "New definition")
                     assert busy
                     assert not errors
-                    page.wait_for_function("!document.querySelector('.cv-save-button').disabled")
+                    page.locator('#cv-code-editor[aria-busy="false"]').wait_for()
+                    assert save.is_enabled()
                     assert page.locator("#cv-search").input_value() == "retained filter"
                     assert page.evaluate("window.firstRow.isConnected")
                     if scenario in {"failed-name", "offline"}:
