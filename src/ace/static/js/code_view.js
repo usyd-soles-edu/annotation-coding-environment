@@ -1410,7 +1410,7 @@
     moveCodebookCursor(row);
   }
 
-  const navAbort = { ctl: null, generation: 0, codeId: null };
+  const navAbort = { ctl: null, generation: 0, codeId: null, pushHistory: false };
   let activeTransition = null;
   let previewTimer = null;
   let previewRequest = null;
@@ -1436,7 +1436,11 @@
     const pushHistory = opts.pushHistory !== false;
     const forceReload = opts.forceReload === true;
     if (!codeId) return { cancelled: false };
-    if (!forceReload && navAbort.codeId === codeId) return { cancelled: false };
+    if (!forceReload && navAbort.codeId === codeId) {
+      // Share the load, but let the latest action (including Back) own history.
+      navAbort.pushHistory = pushHistory;
+      return { cancelled: false };
+    }
     if (!forceReload && codeId !== data.code.id && !confirmAndDiscardMetadataEdits()) {
       return { cancelled: true };
     }
@@ -1463,6 +1467,7 @@
     const generation = ++navAbort.generation;
     navAbort.ctl = controller;
     navAbort.codeId = codeId;
+    navAbort.pushHistory = pushHistory;
     const loadingTimer = setTimeout(() => {
       if (isCurrent()) showCodeLoading(true);
     }, 180);
@@ -1504,12 +1509,14 @@
     if (!isCurrent()) return { cancelled: false };
     const commitNavigation = () => {
       if (!isCurrent()) return;
+      const url = `/code/${codeId}/view`;
+      const shouldPush = navAbort.pushHistory && location.pathname !== url;
       navAbort.codeId = null;
       renderForData(json);
-      if (pushHistory) {
-        history.pushState({ codeId }, "", `/code/${codeId}/view`);
+      if (shouldPush) {
+        history.pushState({ codeId }, "", url);
       } else {
-        history.replaceState({ codeId }, "", `/code/${codeId}/view`);
+        history.replaceState({ codeId }, "", url);
       }
     };
     const useViewTransition = opts.viewTransition !== false
