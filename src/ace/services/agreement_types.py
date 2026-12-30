@@ -8,6 +8,7 @@ class MatchedSource:
     source_key: str  # explicit matched identity, unique across compared files
     display_id: str
     content_text: str
+    content_length: int | None = None
 
 
 @dataclass

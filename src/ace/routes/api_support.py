@@ -2088,6 +2088,7 @@ def _clear_agreement_cache(state) -> int:
     """Drop cached agreement data so exports cannot serve stale results."""
     with _AGREEMENT_STATE_LOCK:
         state.agreement_generation = _agreement_generation(state) + 1
+        state.agreement_fingerprints = None
         state.agreement_loader = None
         state.agreement_dataset = None
         state.agreement_result = None
@@ -2135,7 +2136,7 @@ def _parse_agreement_paths(paths: str | None) -> tuple[list[str] | None, str | N
 def _run_agreement_preview(path_list: list[str]) -> dict:
     from ace.services.agreement_loader import AgreementLoader
 
-    loader = AgreementLoader()
+    loader = AgreementLoader(preview=True)
     files = []
 
     for p in path_list:
@@ -2198,6 +2199,7 @@ def _run_agreement_preview(path_list: list[str]) -> dict:
 
     return {
         "files": files,
+        "fingerprints": loader.fingerprints if validation.get("valid") else None,
         "valid": bool(validation.get("valid")),
         "error": validation.get("error"),
         "warnings": validation.get("warnings", []),
@@ -2221,7 +2223,7 @@ def _render_agreement_preview(preview: dict, jinja_env) -> str:
     )
 
 
-def _run_agreement(path_list, state, jinja_env, generation: int):
+def _run_agreement(path_list, state, jinja_env, generation: int, fingerprints=None):
     """Worker-thread entry point: load files, build dataset, compute, render.
 
     Writes progress to ``state.agreement_progress``. Returns the rendered
@@ -2251,7 +2253,7 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
     loader = None
     try:
         check_cancelled()
-        loader = AgreementLoader()
+        loader = AgreementLoader(fingerprints=fingerprints or {})
         for p in path_list:
             check_cancelled()
             result = loader.add_file(p)
@@ -2286,6 +2288,9 @@ def _run_agreement(path_list, state, jinja_env, generation: int):
 
         check_cancelled()
         html_out = _render_agreement_results(result, dataset, loader, jinja_env)
+        # Downloads use labels and offsets. Release the text before publishing.
+        for source in dataset.sources:
+            source.content_text = ""
         _publish_agreement(
             state, generation, agreement_loader=loader, agreement_dataset=dataset,
             agreement_result=result,

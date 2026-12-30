@@ -364,6 +364,7 @@ def test_completed_inputs_are_collectable_and_exports_unchanged(client_with_agre
     assert client.post("/api/agreement/compute", data={"paths": json.dumps(paths)}).status_code == 200
     gc.collect()
     assert len(references) == 2 and all(ref() is None for ref in references)
+    assert not any(source.content_text for source in client.app.state.agreement_dataset.sources)
     loader = client.app.state.agreement_loader
     assert loader.file_count == 2
     assert [f["filename"] for f in loader._files] == [Path(p).name for p in paths]
@@ -598,6 +599,8 @@ def test_agreement_results_support_keyboard_sort_and_row_expansion(
         try:
             page = browser.new_page()
             page.set_content(f'<div id="agreement-results">{response.text}</div>')
+            page.add_script_tag(content=client.get("/static/js/agreement_results.js").text)
+            page.evaluate("aceInitAgreementResults()")
             page.add_style_tag(path=str(Path(__file__).resolve().parents[1] / "src/ace/static/css/agreement.css"))
             header = page.locator('#per-code-table th[data-sort="code"]')
             button = header.locator("button")
@@ -971,3 +974,200 @@ def test_missing_paths_compute_invalidates_cached_exports(client_with_agreement_
 
     assert client.get("/api/agreement/export/results").status_code == 400
     assert client.get("/api/agreement/export/raw").status_code == 400
+
+
+@pytest.fixture(params=["chromium", "firefox", "webkit"])
+def agreement_browser(client_with_agreement_files, request):
+    from urllib.parse import urlsplit
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+    client, paths = client_with_agreement_files
+
+    def serve(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if path == "/api/native/pick-files":
+            return route.fulfill(json={"paths": paths})
+        response = client.request(
+            req.method, path, content=req.post_data_buffer,
+            headers={"content-type": req.headers.get("content-type", "")},
+        )
+        route.fulfill(status=response.status_code, body=response.content,
+                      content_type=response.headers.get("content-type", "text/plain"))
+
+    with sync_api.sync_playwright() as playwright:
+        browser = getattr(playwright, request.param).launch()
+        try:
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.route("**/*", serve)
+            page.goto("http://127.0.0.1:8080/agreement")
+            yield page
+        finally:
+            browser.close()
+
+
+@pytest.mark.slow
+def test_agreement_can_retry_a_superseded_preview(
+    agreement_browser, client_with_agreement_files, monkeypatch,
+):
+    from ace.routes import api_agreement
+
+    page = agreement_browser
+    client, _ = client_with_agreement_files
+    preview = api_agreement._run_agreement_preview
+
+    def superseded(paths):
+        result = preview(paths)
+        # A different window starts a comparison before this preview returns.
+        assert client.post("/api/agreement/clear").status_code == 204
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api_agreement, "_run_agreement_preview", superseded)
+        with page.expect_response("**/api/agreement/preview") as response:
+            page.locator("[data-agreement-pick-start]").click()
+        assert response.value.status == 204
+        page.wait_for_function(
+            "document.querySelector('#agreement-results').dataset.agreementPreviewPending === 'false'"
+        )
+        assert page.locator("#ace-agreement-title").is_visible()
+        assert "out of date" in page.locator(".ace-agreement-error").inner_text()
+        assert client.app.state.agreement_fingerprints is None
+
+    page.get_by_role("button", name="Choose files again").click()
+    page.locator("[data-agreement-compute]").wait_for()
+    assert page.locator("[data-agreement-compute]").is_enabled()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("delayed,status", [
+    ("native/pick-files", 200),
+    ("agreement/clear", 204),
+    ("agreement/clear", 503),
+    ("agreement/preview", 503),
+])
+def test_back_during_file_selection_releases_only_the_old_picker(
+    agreement_browser, client_with_agreement_files, delayed, status,
+):
+    page = agreement_browser
+    _, paths = client_with_agreement_files
+    page.locator("[data-agreement-pick-start]").click()
+    compute = page.locator("[data-agreement-compute]")
+    compute.click()
+    different = page.locator("[data-agreement-pick-results]")
+    different.wait_for()
+
+    # Back restores the review while the next selection is still in flight.
+    previous = []
+    url = f"**/api/{delayed}"
+    page.route(url, lambda route: previous.append(route), times=1)
+    with page.expect_request(url):
+        different.click()
+    page.go_back()
+    choose = page.locator("[data-agreement-choose-again]")
+    choose.wait_for()
+    assert choose.is_enabled()
+
+    requests = []
+    page.on("request", lambda req: requests.append(req.url.rsplit("/api/", 1)[-1]))
+    current = []
+    picker = "**/api/native/pick-files"
+    page.route(picker, lambda route: current.append(route))
+    with page.expect_request(picker):
+        if delayed == "agreement/clear":
+            page.keyboard.press("f")
+        else:
+            choose.click()
+
+    # A late selection or error must not replace the review or unlock the new picker.
+    with page.expect_response(url) as stale:
+        if delayed == "native/pick-files":
+            previous[0].fulfill(json={"paths": paths[::-1]})
+        else:
+            previous[0].fulfill(status=status)
+    assert stale.value.status == status
+    page.keyboard.press("f")
+    assert choose.is_disabled()
+    with page.expect_response("**/api/agreement/preview"):
+        current[0].fulfill(json={"paths": paths})
+    assert len(current) == 1
+    compute.click()
+    different.wait_for()
+    assert requests.count("agreement/clear") == 1
+    assert requests.count("agreement/preview") == 1
+
+
+@pytest.mark.slow
+def test_agreement_failed_comparison_stops_polling_and_restores_review(agreement_browser):
+    page = agreement_browser
+    picks, polls = [], []
+
+    def record(request):
+        if request.url.endswith("/api/native/pick-files"):
+            picks.append(request)
+        if request.url.endswith("/api/agreement/progress"):
+            polls.append(request)
+
+    page.on("request", record)
+    page.route("**/api/agreement/progress", lambda route: route.fulfill(json={"percent": 10}))
+    page.route("**/api/agreement/compute", lambda route: route.fulfill(status=503, body="Failed"))
+    page.evaluate("() => { acePickAndCompute(); acePickAndCompute(); }")
+    compute = page.locator("[data-agreement-compute]")
+    compute.click()
+    page.locator("#ace-agreement-progress-label.is-error").wait_for()
+    assert len(picks) == 1
+    assert set(page.evaluate("history.state")) == {"aceAgreement", "key", "kind"}
+    count = len(polls)
+    page.wait_for_timeout(850)
+    assert len(polls) == count
+    page.evaluate("history.back()")
+    compute.wait_for()
+    assert compute.is_enabled()
+
+
+@pytest.mark.parametrize("change", ["none", "edit", "replace", "rollback", "legacy", "missing-trigger"])
+def test_preview_reuses_only_unchanged_sources(client_with_agreement_files, monkeypatch, change):
+    from ace.services.agreement_loader import AgreementLoader
+
+    client, paths = client_with_agreement_files
+    reads = []
+    original = AgreementLoader._read_sources
+
+    def track(self, conn):
+        reads.append(self._preview)
+        return original(self, conn)
+
+    monkeypatch.setattr(AgreementLoader, "_read_sources", track)
+    data = {"paths": json.dumps(paths)}
+    if change == "legacy":
+        with sqlite3.connect(paths[0]) as conn:
+            conn.execute("DROP TABLE ace_cache_revision")
+        conn.close()
+    assert client.post("/api/agreement/preview", data=data).status_code == 200
+    assert reads == [True, True]
+    if change in {"edit", "rollback"}:
+        conn = sqlite3.connect(paths[0])
+        conn.execute("UPDATE source_content SET content_text=content_text || '!'")
+        if change == "edit":
+            conn.commit()
+        else:
+            conn.rollback()
+        conn.close()
+    elif change == "missing-trigger":
+        with sqlite3.connect(paths[0]) as conn:
+            conn.execute("DROP TRIGGER ace_track_source_content_update")
+            conn.execute("UPDATE source_content SET content_text=content_text || '!'")
+        conn.close()
+    elif change == "replace":
+        replacement = Path(paths[0]).with_suffix(".copy")
+        shutil.copyfile(paths[0], replacement)
+        replacement.replace(paths[0])
+    result = client.post("/api/agreement/compute", data=data)
+    assert result.status_code == 200
+    assert reads == [True, True] + ([False] if change in {"edit", "replace", "legacy", "missing-trigger"} else [])
+    assert client.app.state.agreement_fingerprints is None
+    if change in {"edit", "missing-trigger"}:
+        assert client.app.state.agreement_result is None
+    else:
+        assert client.app.state.agreement_result is not None

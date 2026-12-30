@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}ACE{% endblock %}</title>
-  <link rel="stylesheet" href="/static/css/ace.css">
+  <link rel="stylesheet" href="/static/css/ace.css?v={{ (asset_versions|default({})).get('css/ace.css', '') }}">
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   {% block head %}{% endblock %}
 </head>
@@ -16,15 +16,26 @@
   </div>
   <div aria-live="polite" aria-atomic="true" class="ace-sr-only" id="ace-live-region"></div>
   <div role="alert" aria-live="assertive" aria-atomic="true" class="ace-sr-only" id="ace-live-region-assertive"></div>
-  <script src="/static/js/htmx.min.js"></script>
-  <script src="/static/js/fuzzysort.min.js"></script>
+  <script src="/static/js/htmx.min.js?v={{ (asset_versions|default({})).get('js/htmx.min.js', '') }}"></script>
   {% block pre_bridge_scripts %}{% endblock %}
-  <script src="/static/js/runtime.js"></script>
-  <script src="/static/js/shared_preferences.js"></script>
-  <script src="/static/js/ace_notes.js"></script>
-  <script src="/static/js/coding_keyboard.js"></script>
-  <script src="/static/js/resize_controller.js"></script>
-  <script src="/static/js/bridge.js"></script>
+  <script src="/static/js/runtime.js?v={{ (asset_versions|default({})).get('js/runtime.js', '') }}"></script>
+  <script src="/static/js/shared_preferences.js?v={{ (asset_versions|default({})).get('js/shared_preferences.js', '') }}"></script>
+  {% if coding_workspace %}
+  <script src="/static/js/ace_notes.js?v={{ (asset_versions|default({})).get('js/ace_notes.js', '') }}"></script>
+  <script src="/static/js/coding_keyboard.js?v={{ (asset_versions|default({})).get('js/coding_keyboard.js', '') }}"></script>
+  <script src="/static/js/resize_controller.js?v={{ (asset_versions|default({})).get('js/resize_controller.js', '') }}"></script>
+  <script src="/static/js/bridge.js?v={{ (asset_versions|default({})).get('js/bridge.js', '') }}"></script>
+  {% elif project_dialogs %}
+  <script>
+    document.addEventListener("htmx:afterSwap", function (event) {
+      if (event.detail.target?.id !== "modal-container") return;
+      const dialog = event.detail.target.querySelector("dialog");
+      if (!dialog || dialog.open) return;
+      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      dialog.showModal();
+    });
+  </script>
+  {% endif %}
   {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -4,7 +4,9 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
+from ace.db.revisions import revisions
 from ace.db.schema import ACE_APPLICATION_ID
+from ace.db.uri import existing_database_uri
 from ace.services.agreement_types import (
     AgreementDataset,
     CoderInfo,
@@ -14,19 +16,13 @@ from ace.services.agreement_types import (
 )
 
 
-def _read_only_uri(path: Path) -> str:
-    uri = path.resolve().as_uri()
-    # SQLite's default builds reject non-local URI authorities. Keep a Windows
-    # UNC server in the path instead, retaining as_uri's percent-encoding.
-    if uri.startswith("file://") and not uri.startswith("file:///"):
-        uri = "file:////" + uri[len("file://"):]
-    return uri + "?mode=ro"
-
-
 class AgreementLoader:
     """Loads multiple .ace files, validates them, extracts and matches data."""
 
-    def __init__(self):
+    def __init__(self, *, preview: bool = False, fingerprints: dict | None = None):
+        self._preview = preview
+        self.fingerprints = {} if preview else fingerprints
+        self._matches = None
         self._files: list[dict] = []  # metadata per file
         self._file_data: list[dict] = []  # extracted data per file
 
@@ -39,7 +35,9 @@ class AgreementLoader:
 
         This loader can no longer validate or rebuild its completed dataset.
         """
+        self._matches = None
         self._file_data.clear()
+        self.fingerprints = None
 
     def add_file(self, path: Path | str) -> dict:
         """Add an .ace file. Returns metadata dict with coder_names, source_count, etc.
@@ -59,12 +57,14 @@ class AgreementLoader:
 
         # Open read-only
         try:
-            conn = sqlite3.connect(_read_only_uri(path), uri=True)
+            conn = sqlite3.connect(existing_database_uri(path, readonly=True), uri=True)
             conn.row_factory = sqlite3.Row
         except sqlite3.OperationalError as e:
             return {"error": f"Cannot open '{path.name}': {e}"}
 
         try:
+            # All lookups for this file must see the same committed revision.
+            conn.execute("BEGIN")
             # Validate application_id
             app_id = conn.execute("PRAGMA application_id").fetchone()[0]
             if app_id != ACE_APPLICATION_ID:
@@ -91,6 +91,7 @@ class AgreementLoader:
 
             # Extract full data for matching
             file_data = self._extract_file_data(conn, path)
+            self._matches = None
             self._file_data.append(file_data)
 
             info = {
@@ -116,11 +117,18 @@ class AgreementLoader:
         codebook_hash = project["codebook_hash"] if project else None
         project_id = project["id"] if project else None
 
-        # Sources with content
-        sources = conn.execute(
-            "SELECT s.id, s.display_id, sc.content_text, sc.content_hash "
-            "FROM source s JOIN source_content sc ON s.id = sc.source_id"
-        ).fetchall()
+        # A preview belongs to one comparison only. Read the revision in the
+        # same SQLite snapshot as the annotations, even when the WAL is live.
+        stamp = revisions(conn) if self.fingerprints is not None else None
+        key = None
+        if stamp:
+            stat = path.stat()
+            key = (str(path.resolve()), stat.st_dev, stat.st_ino, stamp["sources"])
+        source_map = self.fingerprints.get(key) if key else None
+        if source_map is None:
+            source_map = self._read_sources(conn)
+            if self._preview and key:
+                self.fingerprints[key] = source_map
 
         # Codes — group_name/sort_order/deleted_at may not exist in older .ace files
         col_info = conn.execute("PRAGMA table_info(codebook_code)").fetchall()
@@ -150,20 +158,13 @@ class AgreementLoader:
         coders = conn.execute("SELECT id, name FROM coder").fetchall()
 
         # Annotations (non-deleted)
+        fields = "DISTINCT source_id, coder_id" if self._preview else (
+            "source_id, coder_id, code_id, start_offset, end_offset"
+        )
         annotations = conn.execute(
-            "SELECT a.source_id, a.coder_id, a.code_id, a.start_offset, a.end_offset "
-            "FROM annotation a WHERE a.deleted_at IS NULL"
-        ).fetchall()
+            f"SELECT {fields} FROM annotation WHERE deleted_at IS NULL"
+        )
 
-        # Build lookup maps. text_fingerprint is derived from the actual text:
-        # stored content_hash values can be stale and must never decide identity.
-        source_map = {
-            s["id"]: {
-                **dict(s),
-                "text_fingerprint": hashlib.sha256(s["content_text"].encode("utf-8")).hexdigest(),
-            }
-            for s in sources
-        }
         code_map = {
             c["id"]: {
                 "name": c["name"],
@@ -183,6 +184,22 @@ class AgreementLoader:
             "coders": coder_map,
             "annotations": [dict(a) for a in annotations],
         }
+
+    def _read_sources(self, conn: sqlite3.Connection) -> dict:
+        sources = conn.execute(
+            "SELECT s.id, s.display_id, sc.content_text, sc.content_hash "
+            "FROM source s JOIN source_content sc ON s.id = sc.source_id"
+        )
+        result = {}
+        for row in sources:
+            text = row["content_text"]
+            result[row["id"]] = {
+                **dict(row),
+                "content_text": text if self.fingerprints is None else "",
+                "content_length": len(text),
+                "text_fingerprint": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            }
+        return result
 
     def validate(self) -> dict:
         """Cross-file validation. Returns summary with matched/unmatched counts and warnings."""
@@ -273,6 +290,11 @@ class AgreementLoader:
         }
 
     def _match_sources(self) -> tuple[list[dict], str | None]:
+        if self._matches is None:
+            self._matches = self._resolve_source_matches()
+        return self._matches
+
+    def _resolve_source_matches(self) -> tuple[list[dict], str | None]:
         """Resolve cross-file source identities.
 
         Returns (matches, error). Each match is one source identity present in
@@ -312,6 +334,7 @@ class AgreementLoader:
                 "ids": [sid] * len(files),
                 "display_id": first["display_id"],
                 "content_text": first["content_text"],
+                "content_length": first["content_length"],
             })
 
         # Unknown provenance cannot establish independent imports; keep UUID matches only.
@@ -359,6 +382,7 @@ class AgreementLoader:
                 "ids": [ids[0] for ids in per_file],
                 "display_id": first["display_id"],
                 "content_text": first["content_text"],
+                "content_length": first["content_length"],
             })
 
         return matches, None
@@ -438,6 +462,8 @@ class AgreementLoader:
 
         Call validate() first to ensure data is valid.
         """
+        if self._preview:
+            raise ValueError("Preview data cannot be used to compute agreement.")
         validation = self.validate()
         if not validation["valid"]:
             raise ValueError(validation["error"])
@@ -455,6 +481,7 @@ class AgreementLoader:
                 source_key=m["key"],
                 display_id=m["display_id"],
                 content_text=m["content_text"],
+                content_length=m["content_length"],
             )
             for m in eligible_matches
         ]

@@ -3,7 +3,7 @@
 {% block title %}Agreement — ACE{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/css/agreement.css">
+<link rel="stylesheet" href="/static/css/agreement.css?v={{ (asset_versions|default({})).get('css/agreement.css', '') }}">
 {% endblock %}
 
 {% block content %}
@@ -26,6 +26,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/agreement_results.js?v={{ (asset_versions|default({})).get('js/agreement_results.js', '') }}"></script>
 <script>
 (function() {
   "use strict";
@@ -39,6 +40,7 @@
   // previous poll instead of racing two polls on app.state.agreement_progress.
   var _agreementPoll = null;
   var _agreementSelectedPaths = [];
+  var _activeAgreementPicker = null;
   var _agreementPreviewSeq = 0;
   var _agreementPreviewPending = false;
   var _agreementPreviewSettling = false;
@@ -72,6 +74,13 @@
     }
     if (label) { label.classList.add("is-error"); label.textContent = labelText; }
     if (sub && subText) { sub.textContent = subText; }
+    if (sub) {
+      var retry = document.createElement("button");
+      retry.type = "button";
+      retry.dataset.agreementChooseAgain = "";
+      retry.textContent = "Choose files again";
+      sub.replaceChildren(subText || "", retry);
+    }
     _activeAgreementComputeSeq = 0;
     if (!_suppressAgreementHistory) {
       var results = document.getElementById("agreement-results");
@@ -81,17 +90,19 @@
     }
   }
 
-  // I2: a 5xx here would only be a genuine transport failure (the route now
-  // always returns 200 with an error fragment). Stop the poll and surface it
-  // so the bar doesn't spin forever.
-  document.addEventListener("htmx:responseError", function (e) {
-    if (!_agreementPoll) { return; }
-    var path = e.detail && e.detail.request && e.detail.request.path;
-    var verb = e.detail && e.detail.request && e.detail.request.verb;
-    if (path === "/api/agreement/compute"
-        && String(verb).toUpperCase() === "POST") {
-      _showError("Couldn’t reach the server — try again.");
-    }
+  function _agreementRequestFailed(e) {
+    var config = e.detail?.requestConfig;
+    if (!_activeAgreementComputeSeq || config?.path !== "/api/agreement/compute") return;
+    if (Number(config.parameters?.ace_compute_seq) !== _activeAgreementComputeSeq) return;
+    _showError("The comparison could not finish. Choose the files again.");
+  }
+  ["htmx:responseError", "htmx:sendError", "htmx:timeout", "htmx:sendAbort"].forEach(function(name) {
+    document.addEventListener(name, _agreementRequestFailed);
+  });
+
+  document.addEventListener("visibilitychange", function() {
+    if (document.hidden) _stopPoll();
+    else if (_activeAgreementComputeSeq) _startAgreementProgressPoll();
   });
 
   function _agreementResponseError(response, fallback) {
@@ -123,7 +134,7 @@
       '<div class="ace-agreement-error">' +
       '<p id="ace-agreement-error-message"></p>' +
       '<div class="ace-agreement-empty-actions">' +
-      '<button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()"><span>Choose different files</span><span class="ace-agreement-empty-shortcut">F</span></button>' +
+      '<button class="ace-agreement-choose-btn" data-agreement-pick-start aria-keyshortcuts="F R" onclick="acePickAndCompute()"><span>Choose files again</span><span class="ace-agreement-empty-shortcut">F</span></button>' +
       '</div>' +
       '</div>';
     document.getElementById("ace-agreement-error-message").textContent = message;
@@ -173,22 +184,25 @@
     };
   }
 
-  function _replaceAgreementHistory(kind, html, paths, computeSeq) {
-    if (!window.history || !window.history.replaceState) { return; }
+  // Keep file paths and results out of the browser's persisted session history.
+  var panels = new Map();
+  function _writeAgreementHistory(method, kind, html, paths, computeSeq) {
+    var key = crypto.randomUUID?.() || String(Math.random());
     try {
-      window.history.replaceState(_agreementState(kind, html, paths, computeSeq), "", window.location.href);
+      window.history[method]({aceAgreement: true, key: key, kind: kind}, "", window.location.href);
     } catch (e) {
-      // Some browsers reject large history states. Keep the current UI usable.
+      return;
     }
+    panels.set(key, _agreementState(kind, html, paths, computeSeq));
+    if (panels.size > 6) panels.delete(panels.keys().next().value);
+  }
+
+  function _replaceAgreementHistory(kind, html, paths, computeSeq) {
+    _writeAgreementHistory("replaceState", kind, html, paths, computeSeq);
   }
 
   function _pushAgreementHistory(kind, html, paths, computeSeq) {
-    if (!window.history || !window.history.pushState) { return; }
-    try {
-      window.history.pushState(_agreementState(kind, html, paths, computeSeq), "", window.location.href);
-    } catch (e) {
-      // Some browsers reject large history states. Keep the current UI usable.
-    }
+    _writeAgreementHistory("pushState", kind, html, paths, computeSeq);
   }
 
   function _rememberAgreementPanel(kind, html, paths) {
@@ -208,13 +222,18 @@
   }
 
   function _restoreAgreementState(state) {
-    if (!state || state.aceAgreement !== true || typeof state.html !== "string") {
-      return false;
+    state = panels.get(state.key);
+    if (!state) {
+      _agreementReviewState = null;
+      state = _agreementState("choose", _initialResults, []);
     }
     if (state.computeSeq && _cancelledAgreementComputeSeqs[state.computeSeq] && _agreementReviewState) {
       state = _agreementReviewState;
     }
     var results = document.getElementById("agreement-results");
+    // A restored panel can start a new selection before the old requests finish.
+    _activeAgreementPicker = null;
+    ++_agreementPreviewSeq;
     var hadActiveCompute = _activeAgreementComputeSeq !== 0;
     var cancelledComputeSeq = _activeAgreementComputeSeq;
     _stopPoll();
@@ -381,6 +400,9 @@
       body: body.toString()
     })
       .then(function (r) {
+        if (r.status === 204) {
+          throw new Error("This preview is out of date. Choose the files again.");
+        }
         if (!r.ok) { return _agreementResponseError(r, "Preview failed"); }
         return r.text();
       })
@@ -394,6 +416,10 @@
         } else {
           _focusAgreementTitle();
         }
+      })
+      .catch(function (error) {
+        // A later selection or history navigation owns the panel now.
+        if (seq === _agreementPreviewSeq) _showGenericAgreementError(error);
       });
   }
 
@@ -414,8 +440,14 @@
 
   function _startAgreementProgressPoll() {
     _stopPoll();
-    _agreementPoll = setInterval(function () {
+    if (document.hidden || !_activeAgreementComputeSeq) return;
+    var seq = _activeAgreementComputeSeq;
+    var pending = false;
+    var timer = _agreementPoll = setInterval(function () {
+      if (pending || document.hidden) return;
+      pending = true;
       fetch("/api/agreement/progress").then(function (r) { return r.json(); }).then(function (p) {
+        if (timer !== _agreementPoll || seq !== _activeAgreementComputeSeq) return;
         var fill = document.getElementById("ace-agreement-progress-fill");
         var label = document.getElementById("ace-agreement-progress-label");
         var sub = document.getElementById("ace-agreement-progress-sub");
@@ -428,7 +460,10 @@
         fill.setAttribute("aria-valuenow", String(p.percent));
         label.textContent = "Computing agreement\u2026 " + p.percent + "%";
         sub.textContent = p.stage || "";
-      }).catch(function () { /* swallow \u2014 poll retries */ });
+        if (p.done) _stopPoll();
+      }).catch(function () {
+        // The compute request owns terminal failures. A missed poll can retry.
+      }).finally(function() { pending = false; });
     }, 400);
   }
 
@@ -458,12 +493,15 @@
     if (progress) {
       progress.focus({ preventScroll: true });
     }
-    htmx.ajax("POST", "/api/agreement/compute", {
+    var computeRequest = htmx.ajax("POST", "/api/agreement/compute", {
       values: { paths: JSON.stringify(paths), ace_compute_seq: String(computeSeq) },
       target: "#agreement-results",
       swap: "innerHTML",
     });
     _startAgreementProgressPoll();
+    Promise.resolve(computeRequest).catch(function() {
+      if (_activeAgreementComputeSeq === computeSeq) _showError("Connection lost. Try again.");
+    });
   }
 
   document.addEventListener("click", function (e) {
@@ -554,6 +592,17 @@
   });
 
   window.acePickAndCompute = function() {
+    if (_activeAgreementPicker || _agreementPreviewPending) return;
+    var picker = {};
+    _activeAgreementPicker = picker;
+    var choose = document.querySelector("[data-agreement-pick-start], [data-agreement-choose-again], [data-agreement-pick-results]");
+    var label = choose?.querySelector("span") || choose;
+    var original = label?.textContent;
+    if (choose) {
+      choose.disabled = true;
+      choose.setAttribute("aria-busy", "true");
+      label.textContent = "Choosing files…";
+    }
     fetch("/api/native/pick-files", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -564,19 +613,33 @@
         return r.json();
       })
       .then(function(data) {
+        if (_activeAgreementPicker !== picker) return;
         if (!data.paths || data.paths.length < 2) {
           _focusAgreementChoose();
           return;
         }
+        if (label) label.textContent = "Checking files…";
         return fetch("/api/agreement/clear", { method: "POST" })
           .then(function (clearResponse) {
+            if (_activeAgreementPicker !== picker) return;
             if (!clearResponse.ok) {
               return _agreementResponseError(clearResponse, "Could not clear cached agreement results");
             }
             return _renderAgreementPreview(data.paths);
           });
       })
-      .catch(_showGenericAgreementError);
+      .catch(function(error) {
+        if (_activeAgreementPicker === picker) _showGenericAgreementError(error);
+      })
+      .finally(function() {
+        if (_activeAgreementPicker !== picker) return;
+        _activeAgreementPicker = null;
+        if (!choose?.isConnected) return;
+        choose.disabled = false;
+        choose.removeAttribute("aria-busy");
+        label.textContent = original;
+        _focusAgreementChoose();
+      });
   };
 
   _focusAgreementChoose();
@@ -592,11 +655,14 @@
       return;
     }
     if (target.querySelector("#ace-agreement-results-title")) {
+      _stopPoll();
       _activeAgreementComputeSeq = 0;
+      window.aceInitAgreementResults?.();
       _replaceAgreementHistory("result", target.innerHTML, _selectedAgreementPaths(), computeSeq);
       return;
     }
     if (target.querySelector(".ace-agreement-error")) {
+      _stopPoll();
       _activeAgreementComputeSeq = 0;
       _replaceAgreementHistory("error", target.innerHTML, _selectedAgreementPaths(), computeSeq);
     }
@@ -616,6 +682,9 @@
     var requestConfig = e.detail.requestConfig || {};
     var params = requestConfig.parameters || {};
     var computeSeq = Number(params.ace_compute_seq || 0);
+    if (computeSeq && computeSeq === _activeAgreementComputeSeq && e.detail.xhr?.status === 204) {
+      _showError("This comparison is out of date. Choose the files again.");
+    }
     if (computeSeq && computeSeq !== _activeAgreementComputeSeq) {
       e.preventDefault();
       e.detail.shouldSwap = false;

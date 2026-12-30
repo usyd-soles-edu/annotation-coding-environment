@@ -26,6 +26,7 @@ def test_stale_preview_does_not_hide_new_selection(tmp_path, engine, replacement
     folder.mkdir()
     (folder / "one.txt").write_text("Folder response", encoding="utf-8")
 
+    (folder / "two.txt").write_text("Second file", encoding="utf-8")
     app = create_app()
     with TestClient(app, base_url="http://127.0.0.1:8080") as client:
         app.state.project_path = str(project)
@@ -38,6 +39,9 @@ def test_stale_preview_does_not_hide_new_selection(tmp_path, engine, replacement
             release_first = asyncio.Event()
             release_second = asyncio.Event()
             first_finished = asyncio.Event()
+            delayed_file = asyncio.Event()
+            release_file = asyncio.Event()
+            confirmations = []
             async with async_api.async_playwright() as playwright:
                 browser = await getattr(playwright, engine).launch()
                 try:
@@ -65,6 +69,12 @@ def test_stale_preview_does_not_hide_new_selection(tmp_path, engine, replacement
                                 body=json.dumps({"path": str(folder)}),
                             )
                             return
+                        if url.path == "/api/import/folder/confirm":
+                            confirmations.append(request)
+                        if (url.path == "/api/import/folder/preview-file"
+                                and parse_qs(url.query)["path"] == ["two.txt"]):
+                            delayed_file.set()
+                            await release_file.wait()
                         if url.path == "/api/import/file":
                             form = parse_qs(request.post_data or "")
                             if form.get("path") == [str(first_file)]:
@@ -115,7 +125,24 @@ def test_stale_preview_does_not_hide_new_selection(tmp_path, engine, replacement
                         folder_workspace = page.locator("[data-folder-import-preview]")
                         assert await folder_workspace.is_visible()
                         assert "Folder response" in await folder_workspace.inner_text()
+                        rows = folder_workspace.locator("[data-folder-preview-row]")
+                        text = folder_workspace.locator("[data-folder-preview-canvas-text]")
+                        await rows.nth(1).click()
+                        await asyncio.wait_for(delayed_file.wait(), timeout=5)
+                        assert await text.get_attribute("aria-busy") == "true"
+                        assert await text.text_content() == "Folder response"
+                        await rows.first.click()
+                        release_file.set()
+                        await async_api.expect(text).not_to_have_attribute("aria-busy", "true")
+                        assert await text.text_content() == "Folder response"
+                        await page.locator("[data-folder-preview-confirm]").evaluate(
+                            "form => { form.requestSubmit(); form.requestSubmit(); }"
+                        )
+                        await async_api.expect(page.locator("#step-done")).to_be_visible()
+                        assert len(confirmations) == 1
+                        assert "Import complete" in await page.locator("#step-done").inner_text()
                 finally:
+                    release_file.set()
                     release_first.set()
                     release_second.set()
                     await browser.close()

@@ -70,6 +70,7 @@ def test_overwrite_dialog_restores_create_button_focus(tmp_path, engine):
                 dialog = page.locator("#project-overwrite-dialog")
                 dialog.wait_for(state="visible")
                 assert dialog.evaluate("el => el.matches(':modal')")
+                assert page.locator("#ace-task-message").text_content() == ""
                 page.keyboard.press("Escape")
                 dialog.wait_for(state="hidden")
                 page.wait_for_function(
