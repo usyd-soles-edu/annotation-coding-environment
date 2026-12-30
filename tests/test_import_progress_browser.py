@@ -82,6 +82,21 @@ def test_import_progress_and_cancel_in_browser(tmp_path, monkeypatch, engine):
                 assert page.locator("[data-import-progress-text]").is_visible()
                 assert page.locator("[data-import-back]").is_disabled()
                 page.set_viewport_size({"width": 320, "height": 568})
+                assert panel.evaluate("""el => el.getBoundingClientRect().bottom <=
+                    document.querySelector('#ace-statusbar').getBoundingClientRect().top""")
+                page.evaluate("""() => {
+                    Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
+                polls = []
+                page.on("request", lambda req: polls.append(req.url) if "/api/import/progress?" in req.url else None)
+                page.wait_for_timeout(550)
+                assert not polls
+                with page.expect_request("**/api/import/progress?*"):
+                    page.evaluate("""() => {
+                        delete document.hidden;
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }""")
                 cancel_box = page.locator("[data-import-cancel]").bounding_box()
                 assert cancel_box is not None
                 assert 0 <= cancel_box["x"]

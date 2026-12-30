@@ -65,6 +65,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/import_mapping.js?v={{ (asset_versions|default({})).get('js/import_mapping.js', '') }}"></script>
 <script>
   var importPreviewSequence = 0;
 (function() {
@@ -122,7 +123,11 @@
     return !!(xhr && xhr.status >= 200 && xhr.status < 300);
   }
 
-  function folderPreviewFetchContent(workspace, row, title, meta, text, truncated) {
+  var folderPreviewRequest = null;
+  function folderPreviewFetchContent(workspace, row, text, truncated) {
+    if (folderPreviewRequest) folderPreviewRequest.abort();
+    var request = new AbortController();
+    folderPreviewRequest = request;
     var tokenInput = workspace.querySelector("[data-folder-preview-token]");
     var token = tokenInput ? tokenInput.value : "";
     var path = row.dataset.folderPreviewPath || "";
@@ -131,15 +136,25 @@
       manifest_token: token,
       path: path
     }).toString();
-    fetch(url)
-      .then(function(r) { return r.json(); })
+    if (text) text.setAttribute("aria-busy", "true");
+    fetch(url, { signal: request.signal })
+      .then(function(r) {
+        if (!r.ok) throw new Error("Preview unavailable");
+        return r.json();
+      })
       .then(function(data) {
+        if (request.signal.aborted) return;
         if (text) text.textContent = data.content || "";
         if (truncated) truncated.hidden = !data.truncated;
       })
       .catch(function() {
-        if (text) text.textContent = "";
+        if (request.signal.aborted) return;
+        if (text) text.textContent = "Preview unavailable. Choose the folder again.";
         if (truncated) truncated.hidden = true;
+      }).finally(function() {
+        if (request !== folderPreviewRequest) return;
+        folderPreviewRequest = null;
+        if (text) text.removeAttribute("aria-busy");
       });
   }
 
@@ -160,11 +175,10 @@
     var truncated = workspace.querySelector("[data-folder-preview-canvas-truncated]");
     if (title) title.textContent = row.dataset.folderPreviewName || "";
     if (meta) meta.textContent = row.dataset.folderPreviewMeta || "";
-    if (text) text.textContent = "";
     if (truncated) truncated.hidden = true;
     var reading = workspace.querySelector(".ace-folder-preview-reading");
     if (reading) reading.scrollTop = 0;
-    folderPreviewFetchContent(workspace, row, title, meta, text, truncated);
+    folderPreviewFetchContent(workspace, row, text, truncated);
   });
 
   window.showStep = function(id) {
@@ -264,9 +278,30 @@
   var importPreviewProgressEpoch = 0;
   var activePreviewToken = null;
 
+  document.addEventListener("visibilitychange", function() {
+    // Invalidate in-flight replies as well as cancelling scheduled polls.
+    clearTimeout(importPreviewProgressTimer);
+    clearTimeout(importProgressTimer);
+    importPreviewProgressEpoch += 1;
+    importProgressEpoch += 1;
+    if (document.hidden) return;
+    if (activePreviewToken) {
+      pollImportPreviewProgress(activePreviewToken, importPreviewProgressEpoch);
+    }
+    var form = document.querySelector('#import-form[data-import-running="1"]');
+    if (form) {
+      pollImportProgress(form, form.querySelector('[name="stage_token"]').value, importProgressEpoch);
+    }
+  });
+
   function stopImportPreviewProgress(token) {
     if (token && token !== activePreviewToken) return;
     activePreviewToken = null;
+    var picker = document.getElementById("import-spreadsheet-button");
+    if (picker) {
+      picker.removeAttribute("aria-busy");
+      if (!picker.disabled) setButtonTitle(picker, "Import a spreadsheet");
+    }
     importPreviewProgressEpoch += 1;
     if (importPreviewProgressTimer !== null) clearTimeout(importPreviewProgressTimer);
     importPreviewProgressTimer = null;
@@ -280,7 +315,7 @@
   }
 
   function pollImportPreviewProgress(token, epoch) {
-    if (activePreviewToken !== token || epoch !== importPreviewProgressEpoch) return;
+    if (document.hidden || activePreviewToken !== token || epoch !== importPreviewProgressEpoch) return;
     fetch("/api/import/preview-progress?" + new URLSearchParams({ preview_token: token }))
       .then(function(response) { return response.ok ? response.json() : null; })
       .then(function(data) {
@@ -296,7 +331,7 @@
       })
       .catch(function() {
         var label = document.querySelector("[data-import-preview-progress-text]");
-        if (label && activePreviewToken === token) {
+        if (label && activePreviewToken === token && epoch === importPreviewProgressEpoch) {
           label.textContent = "Reading spreadsheet… progress temporarily unavailable.";
         }
       })
@@ -312,6 +347,9 @@
   function startImportPreviewProgress(token) {
     stopImportPreviewProgress();
     activePreviewToken = token;
+    var picker = document.getElementById("import-spreadsheet-button");
+    picker.setAttribute("aria-busy", "true");
+    setButtonTitle(picker, "Choose a different spreadsheet…");
     var panel = document.getElementById("import-preview-progress");
     if (panel) panel.hidden = false;
     var label = document.querySelector("[data-import-preview-progress-text]");
@@ -368,7 +406,7 @@
   }
 
   function pollImportProgress(form, token, epoch) {
-    if (!form.isConnected || form.dataset.importRunning !== "1" || epoch !== importProgressEpoch) return;
+    if (document.hidden || !form.isConnected || form.dataset.importRunning !== "1" || epoch !== importProgressEpoch) return;
     fetch("/api/import/progress?" + new URLSearchParams({ stage_token: token }))
       .then(function(response) { return response.ok ? response.json() : null; })
       .then(function(data) {
@@ -390,6 +428,7 @@
         }
       })
       .catch(function() {
+        if (epoch !== importProgressEpoch) return;
         var label = form.querySelector("[data-import-progress-text]");
         if (label) label.textContent = "Importing… progress temporarily unavailable.";
       })
@@ -456,7 +495,7 @@
     pickFilePath(".csv,.xlsx", [{ name: "Spreadsheet", extensions: ["csv", "xlsx"] }])
       .then(function(path) {
         btn.disabled = false;
-        setButtonTitle(btn, "Import a spreadsheet");
+        setButtonTitle(btn, activePreviewToken ? "Choose a different spreadsheet…" : "Import a spreadsheet");
         if (!path) return;
         var previewRequestId = String(++importPreviewSequence);
         var previewToken = crypto.randomUUID();
@@ -505,14 +544,32 @@
       })
       .catch(function(error) {
         btn.disabled = false;
-        setButtonTitle(btn, "Import a spreadsheet");
+        setButtonTitle(btn, activePreviewToken ? "Choose a different spreadsheet…" : "Import a spreadsheet");
         setImportMessage(pickerErrorMessage(error, "Could not open the file picker."), "err");
       });
   };
 
+  document.addEventListener("submit", function(evt) {
+    var form = evt.target;
+    if (!form.matches("[data-folder-preview-confirm]")) return;
+    if (form.getAttribute("aria-busy") === "true") {
+      evt.preventDefault();
+      evt.stopImmediatePropagation();
+    }
+  }, true);
+
+  document.addEventListener("htmx:beforeRequest", function(evt) {
+    var form = evt.detail.elt;
+    if (!form?.matches("[data-folder-preview-confirm]")) return;
+    form.setAttribute("aria-busy", "true");
+    form.querySelector("button[type=submit]").disabled = true;
+  });
+
   document.addEventListener("htmx:afterRequest", function(evt) {
     var form = evt.detail.elt;
     if (!form || !form.matches("[data-folder-preview-confirm]")) return;
+    form.removeAttribute("aria-busy");
+    form.querySelector("button[type=submit]").disabled = false;
     if (!responseIsSuccessful(evt)) return;
     var responseText = (evt.detail.xhr && evt.detail.xhr.responseText) || "";
     if (responseText.indexOf('data-repreview-required="true"') !== -1) {

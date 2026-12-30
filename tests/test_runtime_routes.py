@@ -28,18 +28,19 @@ def _launcher_client():
     app = create_app()
     return TestClient(app), app
 
-def test_full_page_loads_runtime_before_bridge():
+def test_landing_loads_runtime_without_coding_modules():
     with patch.dict(os.environ, _DISABLED_ENV, clear=False):
         client, _app = _launcher_client()
         with client:
             resp = client.get("/")
 
-    runtime_index = resp.text.find('src="/static/js/runtime.js"')
-    bridge_index = resp.text.find('src="/static/js/bridge.js"')
+    runtime_index = resp.text.find('src="/static/js/runtime.js?v=')
+    bridge_index = resp.text.find('src="/static/js/bridge.js')
     assert resp.status_code == 200
     assert runtime_index != -1
-    assert bridge_index != -1
-    assert runtime_index < bridge_index
+    assert bridge_index == -1
+    assert "coding_keyboard.js" not in resp.text
+    assert "fuzzysort" not in resp.text
 
 
 def test_launch_authenticates_and_redirects_to_landing():

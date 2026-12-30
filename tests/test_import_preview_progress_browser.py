@@ -108,6 +108,20 @@ def test_spreadsheet_preview_progress_and_cancel(
                       document.querySelector('[data-import-preview-progress-text]')
                         ?.textContent.includes('256 rows scanned')
                     """)
+                    await page.evaluate("""() => {
+                        Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }""")
+                    polls = []
+                    page.on("request", lambda req: polls.append(req.url)
+                            if "/api/import/preview-progress?" in req.url else None)
+                    await page.wait_for_timeout(550)
+                    assert not polls
+                    async with page.expect_request("**/api/import/preview-progress?*"):
+                        await page.evaluate("""() => {
+                            delete document.hidden;
+                            document.dispatchEvent(new Event('visibilitychange'));
+                        }""")
                     cancel = page.locator("[data-import-preview-cancel]")
                     bounds = await cancel.bounding_box()
                     assert bounds is not None

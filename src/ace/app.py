@@ -1,6 +1,7 @@
 """FastAPI application factory for ACE."""
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -17,7 +18,9 @@ import uvicorn
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2_fragments.fastapi import Jinja2Blocks
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import FileResponse
 
 if TYPE_CHECKING:
     from ace.services.importer import FolderImportManifest
@@ -471,6 +474,69 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # ---------------------------------------------------------------------------
 
 
+def _asset_version(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+class _AssetVersions:
+    """Give templates a fresh URL after a live edit or in-place upgrade."""
+
+    def __init__(self, directory: Path) -> None:
+        self.files = {
+            file.relative_to(directory).as_posix(): file
+            for folder in ("css", "js")
+            for file in (directory / folder).iterdir()
+            if file.suffix in {".css", ".js"}
+        }
+        self._cache: dict[str, tuple[tuple[int, ...], str]] = {}
+
+    def get(self, name: str, default: str | None = None) -> str | None:
+        file = self.files.get(name)
+        if file is None:
+            return default
+        try:
+            stat = file.stat()
+            stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            cached = self._cache.get(name)
+            if cached and cached[0] == stamp:
+                return cached[1]
+            version = _asset_version(file.read_bytes())
+        except OSError:
+            return default
+        self._cache[name] = stamp, version
+        return version
+
+
+class _VersionedAssets(StaticFiles):
+    """Only mark a response immutable when the bytes match the requested URL."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory=str(directory))
+        self.versions = _AssetVersions(directory)
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        query = scope.get("query_string", b"")
+        if (
+            not isinstance(response, FileResponse)
+            or scope["method"] != "GET"
+            or not query.startswith(b"v=")
+            or "range" in Request(scope).headers
+            or Path(path).as_posix() not in self.versions.files
+        ):
+            return response
+
+        # FileResponse opens the path later. Hash and serve the same bytes so
+        # a replacement between the stat and the read cannot poison the cache.
+        data = await asyncio.to_thread(Path(response.path).read_bytes)
+        if query == f"v={_asset_version(data)}".encode():
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Length"] = str(len(data))
+        return Response(data, headers=response.headers)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(lifespan=_lifespan)
 
@@ -490,10 +556,12 @@ def create_app() -> FastAPI:
     app.add_middleware(_CSRFMiddleware)
 
     # Static files
-    app.mount("/static", StaticFiles(directory=str(_PKG_DIR / "static")), name="static")
+    assets = _VersionedAssets(_PKG_DIR / "static")
+    app.mount("/static", GZipMiddleware(assets, minimum_size=1024, compresslevel=3), name="static")
 
     # Templates
     app.state.templates = Jinja2Blocks(directory=str(_PKG_DIR / "templates"))
+    app.state.templates.env.globals["asset_versions"] = assets.versions
 
     # Routes
     from ace.routes.api import router as api_router

@@ -558,3 +558,58 @@ def test_occupied_port_fails_without_disturbing_listener(tmp_path):
         with socket.create_connection(("127.0.0.1", port), timeout=2):
             accepted, _ = listener.accept()
             accepted.close()
+
+
+def test_only_current_versioned_assets_are_cached(client):
+    import re
+
+    html = client.get("/").text
+    path = re.search(r'src="(/static/js/runtime.js\?v=[0-9a-f]+)"', html)[1]
+    response = client.get(path, headers={"accept-encoding": "gzip"})
+    assert response.headers["content-encoding"] == "gzip"
+    assert "immutable" in response.headers["cache-control"]
+    partial = client.get(path, headers={"Range": "bytes=0-7", "accept-encoding": "identity"})
+    assert partial.status_code == 206
+    assert partial.content == response.content[:8]
+    assert client.get(path, headers={"If-None-Match": response.headers["etag"]}).status_code == 304
+    for other in (path.split("?")[0], path + "old"):
+        assert "immutable" not in client.get(other).headers.get("cache-control", "")
+    assert "immutable" not in client.get("/").headers.get("cache-control", "")
+
+
+@pytest.mark.parametrize("change", ["edit", "replace"])
+def test_asset_changed_while_running_gets_a_new_cache_key(tmp_path, monkeypatch, change):
+    import ace.app as app_module
+
+    monkeypatch.setattr(app_module, "_PKG_DIR", tmp_path)
+    for folder in ("static/js", "static/css", "templates"):
+        (tmp_path / folder).mkdir(parents=True)
+    asset = tmp_path / "static/js/example.js"
+    asset.write_text("let value = 1;", encoding="utf-8")
+    (tmp_path / "templates/landing.html").write_text(
+        "/static/js/example.js?v={{ asset_versions.get('js/example.js') }}",
+        encoding="utf-8",
+    )
+
+    with TestClient(create_app()) as client:
+        old_url = client.get("/").text
+        assert "immutable" in client.get(old_url).headers["cache-control"]
+        before = asset.stat()
+        if change == "edit":
+            asset.write_text("let value = 2;", encoding="utf-8")
+            os.utime(asset, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+        else:
+            # An installed update can preserve both length and modification time.
+            replacement = tmp_path / "updated.js"
+            replacement.write_text("let value = 2;", encoding="utf-8")
+            os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            replacement.replace(asset)
+
+        stale = client.get(old_url)
+        assert stale.text == "let value = 2;"
+        assert stale.headers.get("cache-control") == "no-store"
+        new_url = client.get("/").text
+        assert new_url != old_url
+        current = client.get(new_url)
+        assert current.text == stale.text
+        assert "immutable" in current.headers["cache-control"]
