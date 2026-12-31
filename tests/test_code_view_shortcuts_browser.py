@@ -113,6 +113,28 @@ def test_audit_shortcuts_button_opens_dialog_and_restores_focus(audit_page):
     assert page.locator(".cv-row").count() == 1
 
 
+def test_compact_audit_hover_keeps_excerpts_in_view_but_focus_reveals_track(audit_page):
+    page = audit_page
+    page.set_viewport_size({"width": 800, "height": 480})
+    excerpt = page.locator(".cv-row").first
+    track = page.locator(".cv-track-row").first
+    body = page.locator(".cv-body")
+    body.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+    before = body.evaluate("el => el.scrollTop")
+    assert before > 0
+    excerpt.hover()
+    assert track.evaluate("el => el.classList.contains('hovered')")
+    assert body.evaluate("el => el.scrollTop") == before
+    # Isolate the track reveal from the browser's own focus scrolling.
+    excerpt.evaluate("row => row.focus({preventScroll: true})")
+    assert body.evaluate("el => el.scrollTop") < before
+    assert track.evaluate("""row => {
+      const viewport = row.closest('.cv-body').getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      return bounds.top >= viewport.top - 1 && bounds.bottom <= viewport.bottom + 1;
+    }""")
+
+
 def test_duplicate_name_notice_keeps_review_button_reachable(audit_page):
     page = audit_page
     page.set_viewport_size({"width": 1100, "height": 768})

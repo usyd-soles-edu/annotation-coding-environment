@@ -877,12 +877,14 @@
     rows.forEach((r, i) => r.setAttribute("tabindex", i === 0 ? "0" : "-1"));
   }
 
-  function highlightSource(idx) {
+  // In compact review the track and excerpts scroll together. Only focus
+  // should reveal a track, or hovering can move the excerpt out from under the pointer.
+  function highlightSource(idx, reveal = false) {
     tracksEl.querySelectorAll(".cv-track-row.hovered").forEach((r) => r.classList.remove("hovered"));
     const row = tracksEl.querySelector(`.cv-track-row[data-src-idx="${idx}"]`);
     if (row) {
       row.classList.add("hovered");
-      if (compactMediaQuery.matches && codeViewMode === "review") {
+      if (reveal && compactMediaQuery.matches && codeViewMode === "review") {
         row.scrollIntoView({ block: "nearest" });
       }
     }
@@ -1023,7 +1025,7 @@
   tableEl.addEventListener("focus", (evt) => {
     const row = evt.target.closest(".cv-row");
     if (!row) return;
-    highlightSource(Number(row.getAttribute("data-src-idx")));
+    highlightSource(Number(row.getAttribute("data-src-idx")), true);
   }, true);
   tableEl.addEventListener("blur", (evt) => {
     const row = evt.target.closest(".cv-row");

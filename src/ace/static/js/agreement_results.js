@@ -102,18 +102,21 @@ window.aceInitAgreementResults = function() {
 
       // Reorder: insert sorted rows before the overall row
       var overallRow = tbody.querySelector(".ace-overall-row");
+      const fragment = document.createDocumentFragment();
       codeRows.forEach(function(item) {
-        tbody.insertBefore(item.row, overallRow);
-        tbody.insertBefore(item.expanded, overallRow);
+        fragment.append(item.row, item.expanded);
       });
+      tbody.insertBefore(fragment, overallRow);
     });
   });
 
   function restoreOriginalOrder() {
+    const fragment = document.createDocumentFragment();
     originalOrder.forEach(function(row) {
       row.hidden = row.classList.contains("ace-expanded-row");
-      tbody.appendChild(row);
+      fragment.appendChild(row);
     });
+    tbody.appendChild(fragment);
     tbody.querySelectorAll(".ace-group-header").forEach(function(r) {
       r.hidden = false;
     });
