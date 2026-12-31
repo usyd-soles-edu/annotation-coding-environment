@@ -26,6 +26,11 @@ path = "src/ace/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ace"]
+exclude = [
+    "src/ace/static/js/Sortable.min.js",
+    "src/ace/static/js/fuzzysort.min.js",
+    "src/ace/static/js/codebook_headless_tree_source.js",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

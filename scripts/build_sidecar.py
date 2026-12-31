@@ -52,21 +52,17 @@ def _clean_dest(path: Path) -> None:
         path.unlink()
 
 
-def main() -> None:
-    triple = get_host_triple()
-    macos = "darwin" in triple
-
-    ext = ".exe" if "windows" in triple else ""
-    binary_name = f"ace-server-{triple}{ext}"
-    build_dir = Path(tempfile.gettempdir()) / "ace-build"
-
-    print(f"Compiling ACE for {triple}...")
-
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(Path("src"))
-
-    if macos:
+def _nuitka_command(triple: str, build_dir: Path, binary_name: str) -> list[str]:
+    if "darwin" in triple:
         mode_args = ["--standalone", "--nofollow-import-to=tkinter", "--nofollow-import-to=_tkinter"]
+        # Nuitka's fallback download is Intel-only and launches xcrun under
+        # Rosetta, which fails with arm64-only Command Line Tools.
+        if (
+            triple == "aarch64-apple-darwin"
+            and not os.environ.get("NUITKA_CCACHE_BINARY")
+            and not shutil.which("ccache")
+        ):
+            mode_args.append("--disable-cache=ccache")
     elif "windows" in triple:
         # Use Nuitka's unique temporary extraction for each launch. A fixed
         # cache can be locked by a still-running copy during restart/upgrade.
@@ -81,13 +77,31 @@ def main() -> None:
         f"--output-filename={binary_name}",
         "--include-package=ace",
         "--include-data-dir=src/ace/static=ace/static",
+        # Nuitka copies the source tree directly. Mirror the wheel exclusions
+        # using paths relative to the packaged application.
+        "--noinclude-data-files=ace/static/js/Sortable.min.js",
+        "--noinclude-data-files=ace/static/js/fuzzysort.min.js",
+        "--noinclude-data-files=ace/static/js/codebook_headless_tree_source.js",
         "--include-data-dir=src/ace/templates=ace/templates",
         "--assume-yes-for-downloads",
         str(Path("src/ace/__main__.py")),
     ]
     if "windows" in triple:
         cmd.insert(-1, "--enable-plugin=tk-inter")
+    return cmd
 
+
+def main() -> None:
+    triple = get_host_triple()
+    macos = "darwin" in triple
+    ext = ".exe" if "windows" in triple else ""
+    binary_name = f"ace-server-{triple}{ext}"
+    build_dir = Path(tempfile.gettempdir()) / "ace-build"
+
+    print(f"Compiling ACE for {triple}...")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path("src"))
+    cmd = _nuitka_command(triple, build_dir, binary_name)
     subprocess.run(cmd, check=True, env=env)
 
     launcher_resources = Path("desktop/launcher/resources")

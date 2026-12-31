@@ -275,11 +275,25 @@ def smoke() -> None:
             for asset, marker in (
                 ("/static/css/ace.css", "--ace-bg"),
                 ("/static/js/bridge.js", "use strict"),
+                ("/static/js/codebook_headless_tree.js", "AceHeadlessTreePreview"),
             ):
                 with opener.open(base + asset, timeout=5) as response:
                     content = response.read().decode("utf-8")
                 if marker not in content:
                     raise RuntimeError(f"Bundled asset failed its smoke check: {asset}")
+
+            for asset in (
+                "/static/js/Sortable.min.js",
+                "/static/js/fuzzysort.min.js",
+                "/static/js/codebook_headless_tree_source.js",
+            ):
+                try:
+                    with opener.open(base + asset, timeout=5):
+                        raise RuntimeError(f"Unexpected script in packaged server: {asset}")
+                except HTTPError as exc:
+                    exc.close()
+                    if exc.code != 404:
+                        raise
 
             heartbeat = request_json(
                 opener, base + "/api/runtime/heartbeat", data={"tab_id": "packaged-smoke"}
