@@ -11,6 +11,7 @@
 
   let sourceAnchorIndex = -1;
   let appliedFocusIndex = 0;
+  let highlightedAppliedRow = null;
   let deletePickMode = false;
   let deleteCandidateIds = new Set();
   let appliedFocusToken = 0;
@@ -45,7 +46,11 @@
   }
 
   function setZone(zone) {
-    document.body.dataset.activeZone = zone;
+    if (zone !== "applied" && highlightedAppliedRow) {
+      highlightedAppliedRow.classList.remove("ace-applied-row--keyboard");
+      highlightedAppliedRow = null;
+    }
+    if (document.body.dataset.activeZone !== zone) document.body.dataset.activeZone = zone;
   }
 
   function rememberSourceAnchor() {
@@ -82,7 +87,6 @@
     appliedFocusToken += 1;
     clearDeletePickMode();
     focusSentence(idx);
-    syncAppliedFocusables();
   }
 
   function moveSentence(delta, extend = false) {
@@ -171,9 +175,9 @@
     ));
   }
 
-  function syncAppliedFocusables() {
-    const rows = appliedRows();
+  function syncAppliedFocusables(rows = appliedRows()) {
     const appliedActive = document.body.dataset.activeZone === "applied";
+    highlightedAppliedRow = appliedActive ? rows[appliedFocusIndex] || null : null;
     rows.forEach(function (row, idx) {
       row.tabIndex = idx === appliedFocusIndex ? 0 : -1;
       row.classList.toggle("ace-applied-row--keyboard", idx === appliedFocusIndex && appliedActive);
@@ -198,7 +202,7 @@
     const rows = appliedRows();
     appliedFocusIndex = Math.max(0, rows.indexOf(row));
     setZone("applied");
-    syncAppliedFocusables();
+    syncAppliedFocusables(rows);
     const token = ++appliedFocusToken;
     row.focus({ preventScroll: true });
     requestAnimationFrame(function () {
@@ -530,19 +534,21 @@
     if (!codingPage()) return;
     if (!target || !target.closest) return;
     if (target.closest("#ace-right-inspector")) {
+      setZone("applied");
+      // The note editor shares this inspector and covers the applied rows.
+      if (target.closest("#note-drawer")) return;
       const row = target.closest(".ace-applied-code-row, .ace-applied-annotation-row");
+      const rows = appliedRows();
       if (row) {
-        const rows = appliedRows();
         const idx = rows.indexOf(row);
         if (idx >= 0) appliedFocusIndex = idx;
       }
-      setZone("applied");
+      syncAppliedFocusables(rows);
     } else if (target.closest("#code-sidebar")) {
       setZone("codebook");
     } else if (target.closest("#text-panel, #text-scroll, #content-scroll")) {
       setZone("source");
     }
-    syncAppliedFocusables();
   });
 
   document.addEventListener("htmx:afterSettle", function () {

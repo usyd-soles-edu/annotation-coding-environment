@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 
 import sqlite3
@@ -144,16 +145,28 @@ def test_lifespan_repeated_cancellation_during_purge_gather_still_cleans_up(
     assert not runtime_file.exists()
 
 
-def test_lifespan_periodically_purges_manifest_store(monkeypatch, app):
+def test_manifest_purge_sleeps_when_empty_and_wakes_for_each_new_batch(monkeypatch, app):
     import ace.app as app_module
 
     monkeypatch.setattr(app_module, "FOLDER_IMPORT_MANIFEST_PURGE_INTERVAL_SECONDS", 0.01)
+    purged = threading.Event()
+    original = FolderImportManifestStore.purge_expired
+
+    def record_purge(store):
+        original(store)
+        purged.set()
+
+    monkeypatch.setattr(FolderImportManifestStore, "purge_expired", record_purge)
     with TestClient(app):
         store = app.state.folder_import_manifests
-        store.ttl_seconds = 0.01
-        store.put("expired", object())
-        time.sleep(0.05)
-        assert store._records == {}
+        store.ttl_seconds = 0.005
+        for token in ("first", "second"):
+            assert not purged.wait(0.05), "empty store still polls"
+            # TestClient runs the event loop on another thread, as for a sync route.
+            store.put(token, object())
+            assert purged.wait(2), "adding a manifest did not wake the purge task"
+            assert store._records == {}
+            purged.clear()
     assert app.state.folder_import_manifest_purge_task is None
 
 
@@ -224,8 +237,6 @@ class TestAppStartup:
             assert app.state.db is None
             assert app.state.project_path is None
             assert app.state.undo_managers == {}
-            assert app.state.migrated_paths == set()
-            assert app.state.active_projects == set()
 
     def test_lifespan_preserves_injected_runtime_shutdown(self, app):
         shutdown = lambda: None

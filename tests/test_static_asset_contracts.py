@@ -1,9 +1,54 @@
+import runpy
+import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("triple", [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+])
+def test_wheel_and_sidecar_omit_unused_scripts_and_ship_the_built_tree(triple, tmp_path):
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    wheel = config["tool"]["hatch"]["build"]["targets"]["wheel"]
+    excluded = set(wheel.get("exclude", []))
+    assert {
+        "src/ace/static/js/Sortable.min.js",
+        "src/ace/static/js/fuzzysort.min.js",
+        "src/ace/static/js/codebook_headless_tree_source.js",
+    } <= excluded
+    assert "src/ace/static/js/codebook_headless_tree.js" not in excluded
+
+    command = runpy.run_path(str(ROOT / "scripts/build_sidecar.py"))["_nuitka_command"]
+    args = command(triple, tmp_path, "ace-server")
+    assert "--include-data-dir=src/ace/static=ace/static" in args
+    prefix = "--noinclude-data-files="
+    assert {arg.removeprefix(prefix) for arg in args if arg.startswith(prefix)} == {
+        path.removeprefix("src/") for path in excluded if path.startswith("src/ace/static/")
+    }
+
+
+def test_apple_silicon_avoids_downloaded_intel_ccache(monkeypatch, tmp_path):
+    command = runpy.run_path(str(ROOT / "scripts/build_sidecar.py"))["_nuitka_command"]
+    monkeypatch.delenv("NUITKA_CCACHE_BINARY", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    flag = "--disable-cache=ccache"
+    assert flag in command("aarch64-apple-darwin", tmp_path, "ace-server")
+    assert flag not in command("x86_64-apple-darwin", tmp_path, "ace-server")
+    monkeypatch.setenv("NUITKA_CCACHE_BINARY", "/opt/bin/ccache")
+    assert flag not in command("aarch64-apple-darwin", tmp_path, "ace-server")
+    monkeypatch.delenv("NUITKA_CCACHE_BINARY")
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/ccache")
+    assert flag not in command("aarch64-apple-darwin", tmp_path, "ace-server")
 
 
 def test_headless_tree_distribution_matches_source():

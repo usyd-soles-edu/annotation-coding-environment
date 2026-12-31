@@ -2696,7 +2696,7 @@
     }
     function rowByItemId(id) {
       if (!mountedElement || !id) return null;
-      return mountedElement.querySelector(`.ace-ht-row[data-item-id="${id}"]`);
+      return mountedElement.querySelector(`.ace-ht-row[data-item-id="${CSS.escape(id)}"]`);
     }
     function itemIdFromElement(element) {
       return element?.getAttribute?.("data-item-id") || null;

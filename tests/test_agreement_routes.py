@@ -606,16 +606,37 @@ def test_agreement_results_support_keyboard_sort_and_row_expansion(
             button = header.locator("button")
             rows = page.locator("#per-code-table .ace-code-row")
             original = rows.evaluate_all("rows => rows.map(row => row.dataset.codeName)")
+            # A sort or reset should add the rows back to the live table in one batch.
+            page.locator("#per-code-table tbody").evaluate("""body => {
+              window.rowBatches = [];
+              new MutationObserver(records => {
+                for (const record of records) {
+                  if (record.addedNodes.length) window.rowBatches.push(record.addedNodes.length);
+                }
+              }).observe(body, {childList: true});
+              for (const row of body.querySelectorAll('.ace-code-row')) {
+                row.originalDetails = row.nextElementSibling;
+              }
+            }""")
 
             button.focus()
             page.keyboard.press("Enter")
             assert header.get_attribute("aria-sort") == "ascending"
             assert rows.evaluate_all("rows => rows.map(row => row.dataset.codeName)") == sorted(original)
+            assert rows.evaluate_all("rows => rows.every(r => r.nextElementSibling === r.originalDetails)")
             page.keyboard.press("Space")
             assert header.get_attribute("aria-sort") == "descending"
+            assert rows.evaluate_all("rows => rows.map(row => row.dataset.codeName)") == sorted(
+                original, reverse=True,
+            )
+            assert rows.evaluate_all("rows => rows.every(r => r.nextElementSibling === r.originalDetails)")
             page.keyboard.press("Enter")
             assert header.get_attribute("aria-sort") == "none"
             assert rows.evaluate_all("rows => rows.map(row => row.dataset.codeName)") == original
+            pair_count = 2 * len(original)
+            assert page.evaluate("window.rowBatches") == [
+                pair_count, pair_count, page.locator("#per-code-table tbody > tr").count(),
+            ]
 
             row = rows.first
             caret = row.locator(".ace-expand-caret")

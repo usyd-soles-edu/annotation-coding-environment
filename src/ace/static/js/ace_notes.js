@@ -608,7 +608,8 @@ document.body.addEventListener("htmx:oobAfterSwap", function (evt) {
 });
 
 function aceInitNotes(root) {
-  void root;
+  const controls = "#note-textarea, #note-drawer, #note-pill";
+  if (root && root !== document && !root.matches?.(controls) && !root.querySelector?.(controls)) return;
   const ta = document.getElementById("note-textarea");
   if (ta) _noteSyncReplacementTextarea(ta);
   _syncHasNoteAttribute();

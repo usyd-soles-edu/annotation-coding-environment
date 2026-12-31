@@ -243,11 +243,18 @@ class FolderImportManifestStore:
         self,
         ttl_seconds: float = FOLDER_IMPORT_MANIFEST_TTL_SECONDS,
         max_records: int = FOLDER_IMPORT_MANIFEST_MAX_RECORDS,
+        *,
+        on_first_record: Callable[[], None] | None = None,
     ) -> None:
         self.ttl_seconds = ttl_seconds
         self.max_records = max_records
+        self._on_first_record = on_first_record
         self._lock = threading.Lock()
         self._records: dict[str, tuple["FolderImportManifest", float]] = {}
+
+    def has_records(self) -> bool:
+        with self._lock:
+            return bool(self._records)
 
     def put(self, token: str, manifest: "FolderImportManifest") -> None:
         """Save one manifest under ``token`` with a fresh expiry."""
@@ -255,10 +262,13 @@ class FolderImportManifestStore:
             self._purge_expired()
             if self.max_records <= 0:
                 return
+            was_empty = not self._records
             while len(self._records) >= self.max_records:
                 oldest = min(self._records, key=lambda key: self._records[key][1])
                 del self._records[oldest]
             self._records[token] = (manifest, time.monotonic() + self.ttl_seconds)
+        if was_empty and self._on_first_record is not None:
+            self._on_first_record()
 
     def peek(self, token: str) -> "FolderImportManifest | None":
         """Return the live manifest for ``token`` without consuming it.
@@ -321,8 +331,15 @@ class FolderImportManifestStore:
 async def _purge_folder_import_manifests(
     store: FolderImportManifestStore,
     stop: asyncio.Event,
+    wake: asyncio.Event,
 ) -> None:
     while not stop.is_set():
+        # Clear before checking under the store lock so a concurrent put
+        # either leaves a visible record or wakes the idle worker.
+        wake.clear()
+        if not store.has_records():
+            await wake.wait()
+            continue
         try:
             await asyncio.wait_for(
                 stop.wait(), timeout=FOLDER_IMPORT_MANIFEST_PURGE_INTERVAL_SECONDS
@@ -360,22 +377,27 @@ def _request_process_shutdown() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
-def _remove_runtime_file_for_current_runtime(config: BrowserRuntimeConfig) -> None:
-    if config.runtime_file is None or not config.enabled or not config.token:
+async def _remove_runtime_file_for_current_runtime(config: BrowserRuntimeConfig) -> None:
+    path = config.runtime_file
+    if path is None or not config.enabled or not config.token:
         return
-    try:
-        data = json.loads(config.runtime_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
-    # Nuitka onefile starts Python in a child of its bootstrap process, while
-    # the launcher records the bootstrap PID. The random launcher token is the
-    # identity shared by both processes and protects a newer runtime's file.
-    if data.get("token") != config.token:
-        return
-    try:
-        config.runtime_file.unlink()
-    except FileNotFoundError:
-        pass
+    # A Windows reader can briefly deny sharing or deletion. Re-read on
+    # every attempt in case another launch has taken over during the wait.
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, None):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            # Nuitka's bootstrap and Python child have different PIDs.
+            if not isinstance(data, dict) or data.get("token") != config.token:
+                return
+            path.unlink()
+            return
+        except (FileNotFoundError, json.JSONDecodeError):
+            return
+        except OSError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            await asyncio.sleep(delay)
+
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -391,18 +413,19 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.last_import_project_path = None
     app.state.last_import_token = None
     app.state.undo_managers = {}
+    loop = asyncio.get_running_loop()
+    manifest_purge_wake = asyncio.Event()
     app.state.folder_import_manifests = FolderImportManifestStore(
-        FOLDER_IMPORT_MANIFEST_TTL_SECONDS
+        FOLDER_IMPORT_MANIFEST_TTL_SECONDS,
+        on_first_record=lambda: loop.call_soon_threadsafe(manifest_purge_wake.set),
     )
     manifest_purge_stop = asyncio.Event()
     app.state.folder_import_manifest_purge_stop = manifest_purge_stop
     app.state.folder_import_manifest_purge_task = asyncio.create_task(
         _purge_folder_import_manifests(
-            app.state.folder_import_manifests, manifest_purge_stop
+            app.state.folder_import_manifests, manifest_purge_stop, manifest_purge_wake
         )
     )
-    app.state.migrated_paths = set()
-    app.state.active_projects = set()
     app.state.active_editor_tabs = ActiveEditorTabLease()
     app.state.coding_context_cache = CodingContextCache()
     app.state.project_worker = ProjectWorker()
@@ -441,6 +464,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     finally:
         try:
             manifest_purge_stop.set()
+            manifest_purge_wake.set()
             purge_task = getattr(app.state, "folder_import_manifest_purge_task", None)
             if purge_task is not None:
                 # Shield the worker from cancellation of lifespan teardown, then
@@ -466,7 +490,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             if conn is not None:
                 checkpoint_and_close(conn)
                 app.state.db = None
-            _remove_runtime_file_for_current_runtime(app.state.browser_runtime_config)
+            await _remove_runtime_file_for_current_runtime(app.state.browser_runtime_config)
 
 
 # ---------------------------------------------------------------------------

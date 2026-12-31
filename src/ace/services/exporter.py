@@ -94,40 +94,7 @@ def merge_adjacent_annotations(annotations: list[dict], source_text: str) -> lis
     Input annotations must share a source and coder, and be sorted by offset.
     Returns new list (does not mutate input).
     """
-    if not annotations:
-        return []
-
-    result: list[dict] = []
-    current = dict(annotations[0])
-    current["selected_text"] = source_text[current["start_offset"]:current["end_offset"]]
-    current["merged_memos_json"] = json.dumps([{
-        "annotation_id": current.get(_IDENTITY, current)["annotation_id"],
-        "memo": current["memo"]
-    }], ensure_ascii=False)
-
-    for ann in annotations[1:]:
-        gap = ann["start_offset"] - current["end_offset"]
-        if (ann.get(_IDENTITY, ann)["code_id"]
-                == current.get(_IDENTITY, current)["code_id"] and 0 <= gap <= 5):
-            current["end_offset"] = ann["end_offset"]
-            current["selected_text"] = source_text[current["start_offset"]:current["end_offset"]]
-            memos = json.loads(current["merged_memos_json"])
-            memos.append({
-                "annotation_id": ann.get(_IDENTITY, ann)["annotation_id"],
-                "memo": ann["memo"],
-            })
-            current["merged_memos_json"] = json.dumps(memos, ensure_ascii=False)
-        else:
-            result.append(current)
-            current = dict(ann)
-            current["selected_text"] = source_text[current["start_offset"]:current["end_offset"]]
-            current["merged_memos_json"] = json.dumps([{
-                "annotation_id": current.get(_IDENTITY, current)["annotation_id"],
-                "memo": current["memo"]
-            }], ensure_ascii=False)
-
-    result.append(current)
-    return result
+    return list(_merged_passages(annotations, source_text))
 
 
 def _merged_passages(annotations: Iterable[dict], source_text: str) -> Iterator[dict]:

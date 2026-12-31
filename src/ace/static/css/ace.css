@@ -981,11 +981,6 @@ body {
 .ace-wizard-message[data-kind="err"] {
   color: var(--ace-danger);
 }
-.ace-wizard-hint {
-  font-size: var(--ace-font-size-md);
-  color: var(--ace-ink-muted);
-  margin: calc(-1 * var(--ace-space-3)) 0 var(--ace-space-5);
-}
 .ace-wizard-count {
   font-size: 2rem;
   font-weight: var(--ace-weight-semibold);
@@ -1021,12 +1016,6 @@ body {
   margin: 0;
   padding: 0;
 }
-.ace-wizard-options {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ace-space-3);
-  align-items: center;
-}
 .ace-wizard-option {
   display: flex;
   flex-direction: column;
@@ -1043,17 +1032,6 @@ body {
 }
 .ace-wizard-option:hover { border-color: var(--ace-text); background: var(--ace-bg-muted); }
 .ace-wizard-option-title { font-size: var(--ace-font-size-lg); font-weight: var(--ace-weight-medium); color: var(--ace-text); }
-.ace-wizard-option-desc { font-size: var(--ace-font-size-md); color: var(--ace-ink-muted); }
-.ace-wizard-back {
-  display: inline-block;
-  margin-top: var(--ace-space-6);
-  font-size: var(--ace-font-size-md);
-  color: var(--ace-ink-muted);
-  background: none;
-  border: none;
-  cursor: pointer;
-}
-.ace-wizard-back:hover { color: var(--ace-text); }
 .ace-route-list {
   display: flex;
   flex-direction: column;
