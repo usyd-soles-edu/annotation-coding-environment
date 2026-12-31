@@ -258,7 +258,6 @@ def _activate_project(
     state.coder_id = coder_id
     if changed:
         state.project_worker.generation += 1
-    state.active_projects.add(project_path)
     remember_recent_project(request, project_path)
 
 

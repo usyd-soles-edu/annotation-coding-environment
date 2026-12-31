@@ -357,6 +357,30 @@ def test_merge_no_annotations():
     assert merge_adjacent_annotations([], "") == []
 
 
+def test_merge_encodes_memos_once_per_passage(monkeypatch):
+    annotations = [
+        {"annotation_id": i, "memo": f"Note {i} •", "code_id": "a" if i < 50 else "b",
+         "start_offset": i, "end_offset": i + 1}
+        for i in range(100)
+    ]
+    lengths = []
+    dumps = json.dumps
+
+    def count_memos(memos, **kwargs):
+        lengths.append(len(memos))
+        return dumps(memos, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json, "dumps", count_memos)
+        passages = merge_adjacent_annotations(annotations, "x" * 100)
+
+    assert lengths == [50, 50]
+    assert [memo for p in passages for memo in json.loads(p["merged_memos_json"])] == [
+        {"annotation_id": i, "memo": f"Note {i} •"} for i in range(100)
+    ]
+    assert annotations[0]["end_offset"] == 1
+
+
 def test_merge_single_annotation_unchanged():
     anns = [{"annotation_id": "a1", "memo": None, "code_id": "c1", "start_offset": 0, "end_offset": 6, "selected_text": "Hello."}]
     result = merge_adjacent_annotations(anns, "Hello.")
