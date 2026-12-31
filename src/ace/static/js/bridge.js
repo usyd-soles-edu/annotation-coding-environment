@@ -2404,6 +2404,8 @@
   // sync with the server-rendered `ace-sources-data` JSON.
   let _lastSourceCountPatchEl = null;
   function _rerenderSourceGridIfPresent() {
+    const blob = document.getElementById("ace-sources-data");
+    if (!blob) return; // Single-source projects have no source map.
     const dataEl = document.getElementById("ace-ann-data");
     if (dataEl && dataEl.dataset.sourcePatchId) {
       if (dataEl !== _lastSourceCountPatchEl &&
@@ -2415,15 +2417,13 @@
           Number(dataEl.dataset.sourcePatchCount),
         );
       }
-      const blob = document.getElementById("ace-sources-data");
       if (blob === _aceSourceGridState.sourceDataEl &&
           (blob.textContent || "[]") === _aceSourceGridState.sourceDataText &&
           document.getElementById("ace-grid-tiles") === _aceSourceGridState.tilesEl) {
         return;
       }
     }
-    if (document.getElementById("ace-sources-data") &&
-        typeof window._aceRenderSourceGrid === "function") {
+    if (typeof window._aceRenderSourceGrid === "function") {
       window._aceRenderSourceGrid();
     }
   }
