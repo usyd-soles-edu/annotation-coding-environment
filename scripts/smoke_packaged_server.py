@@ -15,12 +15,15 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
@@ -73,28 +76,31 @@ def request_json(opener, url: str, *, data: dict | None = None) -> dict:
         return json.load(response)
 
 
-def runtime_stopped(runtime_file: Path, port: int) -> bool:
-    if runtime_file.exists():
-        return False
+def listener_closed(port: int) -> bool:
+    # A stalled HTTP response is not evidence that the listener has gone.
+    # Windows may take a couple of seconds to report connection refused.
     try:
-        with urlopen(f"http://127.0.0.1:{port}/api/runtime/status", timeout=0.2):
+        with socket.create_connection(("127.0.0.1", port), timeout=3):
             return False
-    except HTTPError:
+    except ConnectionRefusedError:
+        return True
+    except OSError:
         return False
-    except (OSError, URLError):
-        return True
 
 
-def process_alive(pid: int) -> bool:
-    """Check the packaged server PID, including Nuitka's Windows bootloader."""
+def process_probe(pid: int, resources: ExitStack) -> Callable[[], bool]:
+    """Keep the Windows bootstrap handle across quit, even if its PID is reused."""
     if not sys.platform.startswith("win"):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            pass
-        return True
+        def alive() -> bool:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                pass
+            return True
+
+        return alive
 
     from ctypes import wintypes
 
@@ -112,21 +118,54 @@ def process_alive(pid: int) -> bool:
     if not handle:
         error = ctypes.get_last_error()
         if error == 87:  # ERROR_INVALID_PARAMETER: process has exited.
-            return False
+            return lambda: False
         raise OSError(error, "Could not inspect packaged server process")
-    try:
+    resources.callback(close, handle)
+
+    def running() -> bool:
         state = wait(handle, 0)
         if state == 0x102:  # WAIT_TIMEOUT
             return True
         if state == 0:  # WAIT_OBJECT_0
             return False
         raise OSError(ctypes.get_last_error(), "Could not wait for packaged server process")
-    finally:
-        close(handle)
+
+    return running
 
 
-def runtime_and_process_stopped(runtime_file: Path, port: int, pid: int) -> bool:
-    return runtime_stopped(runtime_file, port) and not process_alive(pid)
+def runtime_and_process_stopped(runtime_file: Path, port: int, alive: Callable[[], bool]) -> bool:
+    return not runtime_file.exists() and not alive() and listener_closed(port)
+
+
+def wait_for_shutdown(runtime_file: Path, port: int, alive: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if runtime_and_process_stopped(runtime_file, port, alive):
+            return
+        time.sleep(0.1)
+
+    # The Windows launcher records Nuitka's bootstrap PID. It still has to
+    # remove its extracted files after the Python server exits. Allow that
+    # phase separately, only once both server checks have passed.
+    if (
+        sys.platform.startswith("win")
+        and alive()
+        and not runtime_file.exists()
+        and listener_closed(port)
+    ):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and alive():
+            time.sleep(0.1)
+
+    pending = []
+    if runtime_file.exists():
+        pending.append("runtime metadata still present")
+    if not listener_closed(port):
+        pending.append("listener closure unconfirmed")
+    if alive():
+        pending.append("packaged process still running")
+    if pending:
+        raise RuntimeError("Bundled runtime did not shut down cleanly: " + ", ".join(pending))
 
 
 def smoke_failed_startup(sidecar: Path, directory: Path, child_env: dict[str, str]) -> None:
@@ -159,7 +198,9 @@ def smoke_failed_startup(sidecar: Path, directory: Path, child_env: dict[str, st
                 failed.kill()
             failed.wait(timeout=10)
 
-    if failed.returncode == 0 or process_alive(failed.pid) or runtime_file.exists():
+    with ExitStack() as resources:
+        still_running = process_probe(failed.pid, resources)()
+    if failed.returncode == 0 or still_running or runtime_file.exists():
         raise RuntimeError("Packaged server did not clean up after failed startup")
     report_text = report_path.read_text(encoding="utf-8")
     report = json.loads(report_text)
@@ -170,7 +211,7 @@ def smoke_failed_startup(sidecar: Path, directory: Path, child_env: dict[str, st
 
 
 def smoke() -> None:
-    with tempfile.TemporaryDirectory(prefix="ace-packaged-smoke-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ace-packaged-smoke-") as directory, ExitStack() as resources:
         temp = Path(directory)
         launcher, sidecar = stage_package(temp)
         project = temp / "smoke.ace"
@@ -204,6 +245,7 @@ def smoke() -> None:
 
         port: int | None = None
         pid: int | None = None
+        alive = None
         opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
         try:
             # A onefile descendant can inherit PIPE handles on Windows.
@@ -241,6 +283,7 @@ def smoke() -> None:
             pid = int(runtime["pid"])
             port = int(runtime["port"])
             token = str(runtime["token"])
+            alive = process_probe(pid, resources)
 
             lines = launch_stdout.strip().splitlines()
             launch_url = lines[-1] if lines else ""
@@ -307,11 +350,10 @@ def smoke() -> None:
                 raise RuntimeError("Bundled runtime disconnect did not unregister")
             request_json(opener, base + "/api/runtime/quit", data={})
 
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline and not runtime_and_process_stopped(runtime_file, port, pid):
-                time.sleep(0.1)
-            if not runtime_and_process_stopped(runtime_file, port, pid):
-                raise RuntimeError("Bundled runtime did not shut down cleanly")
+            wait_for_shutdown(runtime_file, port, alive)
+            # All three checks passed. Do not probe or signal a recycled PID.
+            pid = None
+            alive = None
 
             # A missing packaged payload must fail even if this checkout has
             # a development sidecar in desktop/launcher/resources.
@@ -330,14 +372,16 @@ def smoke() -> None:
         finally:
             # A failed or timed-out launcher may already have spawned the
             # server before this function read its runtime metadata.
-            if runtime_file.is_file():
+            if alive is None and runtime_file.is_file():
                 try:
                     remaining = json.loads(runtime_file.read_text(encoding="utf-8"))
                     pid = int(remaining["pid"])
                     port = int(remaining["port"])
                 except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
                     pass
-            if pid is not None and port is not None and not runtime_and_process_stopped(runtime_file, port, pid):
+            if pid is not None and alive is None:
+                alive = process_probe(pid, resources)
+            if pid is not None and port is not None and alive is not None and alive():
                 if sys.platform.startswith("win"):
                     subprocess.run(
                         ["taskkill", "/T", "/F", "/PID", str(pid)],
@@ -350,7 +394,7 @@ def smoke() -> None:
                         pass
                 runtime_file.unlink(missing_ok=True)
                 deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not runtime_and_process_stopped(runtime_file, port, pid):
+                while time.monotonic() < deadline and not runtime_and_process_stopped(runtime_file, port, alive):
                     time.sleep(0.1)
             runtime_file.unlink(missing_ok=True)
 

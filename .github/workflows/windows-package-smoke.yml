@@ -8,10 +8,12 @@ on:
       - 'scripts/build_sidecar.py'
       - 'scripts/build_launcher_package.py'
       - 'scripts/smoke_packaged_server.py'
+      - 'tests/test_packaged_shutdown.py'
       - 'scripts/smoke_windows_upgrade.py'
       - 'desktop/launcher/**'
       - 'src/ace/__init__.py'
       - 'src/ace/__main__.py'
+      - 'src/ace/app.py'
       - 'src/ace/routes/api_support.py'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -63,6 +65,8 @@ jobs:
           enable-cache: true
       - name: Install Python dependencies
         run: uv sync --locked
+      - name: Verify packaged shutdown with Windows file locking
+        run: uv run --locked pytest -q tests/test_packaged_shutdown.py
       - name: Download previous Windows MSI
         env:
           GH_TOKEN: ${{ github.token }}

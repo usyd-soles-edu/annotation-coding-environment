@@ -377,22 +377,27 @@ def _request_process_shutdown() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
-def _remove_runtime_file_for_current_runtime(config: BrowserRuntimeConfig) -> None:
-    if config.runtime_file is None or not config.enabled or not config.token:
+async def _remove_runtime_file_for_current_runtime(config: BrowserRuntimeConfig) -> None:
+    path = config.runtime_file
+    if path is None or not config.enabled or not config.token:
         return
-    try:
-        data = json.loads(config.runtime_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
-    # Nuitka onefile starts Python in a child of its bootstrap process, while
-    # the launcher records the bootstrap PID. The random launcher token is the
-    # identity shared by both processes and protects a newer runtime's file.
-    if data.get("token") != config.token:
-        return
-    try:
-        config.runtime_file.unlink()
-    except FileNotFoundError:
-        pass
+    # A Windows reader can briefly deny sharing or deletion. Re-read on
+    # every attempt in case another launch has taken over during the wait.
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, None):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            # Nuitka's bootstrap and Python child have different PIDs.
+            if not isinstance(data, dict) or data.get("token") != config.token:
+                return
+            path.unlink()
+            return
+        except (FileNotFoundError, json.JSONDecodeError):
+            return
+        except OSError as exc:
+            if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            await asyncio.sleep(delay)
+
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -485,7 +490,7 @@ async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             if conn is not None:
                 checkpoint_and_close(conn)
                 app.state.db = None
-            _remove_runtime_file_for_current_runtime(app.state.browser_runtime_config)
+            await _remove_runtime_file_for_current_runtime(app.state.browser_runtime_config)
 
 
 # ---------------------------------------------------------------------------
