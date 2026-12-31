@@ -372,7 +372,7 @@ def test_source_navigation_keeps_page_and_note_drawer(tmp_path, browser_name):
 @pytest.mark.slow
 @pytest.mark.parametrize("browser_name", ["chromium", "firefox", "webkit"])
 @pytest.mark.parametrize("flag_response_first,flag_clicks", [
-    (False, 1), (True, 1), (False, 2),
+    (False, 1), (True, 1), (False, 2), (True, 2),
 ])
 def test_flag_and_navigation_responses_keep_source_consistent(
     tmp_path, browser_name, flag_response_first, flag_clicks
@@ -425,6 +425,12 @@ def test_flag_and_navigation_responses_keep_source_consistent(
 
                     await page.route("http://127.0.0.1:8080/**", serve_from_test_client)
                     await page.goto("http://127.0.0.1:8080/code?index=0")
+                    if not flag_response_first:
+                        # Exercise the late-response safeguards independently
+                        # of the normal shared queue, as with an older client.
+                        await page.locator("#trigger-flag").evaluate(
+                            "el => el.setAttribute('hx-sync', 'this:queue all')"
+                        )
                     await page.evaluate("""clicks => {
                         window.__flagCount = 0;
                         document.addEventListener('htmx:afterRequest', event => {
@@ -439,9 +445,10 @@ def test_flag_and_navigation_responses_keep_source_consistent(
                     }""", flag_clicks)
                     await asyncio.wait_for(flag_started.wait(), timeout=5)
                     if flag_response_first:
-                        await asyncio.wait_for(navigation_started.wait(), timeout=5)
+                        assert not navigation_started.is_set()
                         release_flag.set()
-                        await page.wait_for_function("window.__flagCount === 1", timeout=5000)
+                        await asyncio.wait_for(navigation_started.wait(), timeout=5)
+                        assert await page.evaluate("window.__flagCount") == flag_clicks
                         assert "First source text." in await page.locator("#text-panel").inner_text()
                         release_navigation.set()
                     await page.wait_for_function(
@@ -458,18 +465,29 @@ def test_flag_and_navigation_responses_keep_source_consistent(
                     )
                     assert "Second source text." in await page.locator("#text-panel").inner_text()
                     assert await page.locator("#nav-flag-btn").get_attribute("aria-pressed") == "false"
-                    assert await page.evaluate("""() => {
-                        const sources = JSON.parse(document.getElementById('ace-sources-data').textContent);
-                        return sources[0].flagged;
-                    }""") == bool(flag_clicks % 2)
-                    assert ("flagged" in (
-                        await page.locator('.ace-grid-tile[data-source-index="0"]').get_attribute("class")
-                    ).split()) == bool(flag_clicks % 2)
+                    # A late flag can supersede the server snapshot. The live
+                    # marker must survive a redraw without reparsing stale JSON.
+                    first_tile = page.locator('.ace-grid-tile[data-source-index="0"]')
+                    flagged = bool(flag_clicks % 2)
+                    assert ("flagged" in (await first_tile.get_attribute("class")).split()) == flagged
+                    await page.evaluate("window._aceRenderSourceGrid()")
+                    assert ("flagged" in (await first_tile.get_attribute("class")).split()) == flagged
                     assert await page.locator("#note-textarea").input_value() == "B note pending"
                     await page.wait_for_function(
                         "document.getElementById('note-status')?.textContent.includes('Saved')",
                         timeout=5000,
                     )
+                    # The next navigation must fetch an up-to-date snapshot.
+                    snapshot = page.locator("#ace-sources-data")
+                    assert await snapshot.get_attribute("data-snapshot-version") is None
+                    await page.evaluate("window.aceNavigate(0)")
+                    await page.wait_for_function(
+                        "window.__aceCurrentIndex === 0 && !document.body.dataset.aceNavigating",
+                        timeout=5000,
+                    )
+                    assert await snapshot.evaluate("el => JSON.parse(el.textContent)[0].flagged") == flagged
+                    flag_button = page.locator("#nav-flag-btn")
+                    assert await flag_button.get_attribute("aria-pressed") == str(flagged).lower()
                     with sqlite3.connect(project) as stored:
                         assert stored.execute(
                             "SELECT flagged FROM assignment WHERE source_id = ? AND coder_id = ?",
@@ -489,3 +507,70 @@ def test_flag_and_navigation_responses_keep_source_consistent(
                     await browser.close()
 
         asyncio.run(exercise())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("browser_name", ["chromium", "firefox", "webkit"])
+def test_shift_arrows_select_whole_sentences(tmp_path, browser_name):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    project = tmp_path / "navigation-snapshot.ace"
+    conn = create_project(str(project), "Navigation snapshot")
+    coder_id = list_coders(conn)[0]["id"]
+    text = "One 🌏.\n\nTwo sentences. Three sentences."
+    add_source(conn, "S1", text, "row")
+    add_code(conn, "Alpha", "#1565c0")
+    conn.close()
+
+    app = create_app()
+    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+        app.state.project_path = str(project)
+        app.state.coder_id = coder_id
+        with sync_api.sync_playwright() as playwright:
+            try:
+                browser = getattr(playwright, browser_name).launch()
+            except sync_api.Error as exc:
+                if "Executable doesn't exist" in str(exc):
+                    pytest.skip(f"Playwright {browser_name} is not installed")
+                raise
+            try:
+                page = browser.new_page()
+                page.set_default_timeout(5000)
+
+                def serve_from_test_client(route):
+                    request = route.request
+                    url = urlsplit(request.url)
+                    path = url.path + (f"?{url.query}" if url.query else "")
+                    headers = {
+                        key: value for key, value in request.headers.items()
+                        if key.lower() not in {"host", "content-length"}
+                    }
+                    response = client.request(
+                        request.method, path, content=request.post_data_buffer, headers=headers
+                    )
+                    route.fulfill(
+                        status=response.status_code,
+                        headers=dict(response.headers),
+                        body=response.content,
+                    )
+
+                page.route("http://127.0.0.1:8080/**", serve_from_test_client)
+                page.goto("http://127.0.0.1:8080/code?index=0")
+                page.locator(".ace-ht-row--code").first.wait_for()
+                page.locator(".ace-sentence").first.click()
+                page.keyboard.press("Shift+ArrowDown")
+                page.keyboard.press("Shift+ArrowDown")
+                assert page.evaluate("window.__aceLastSelection.end") == len(text)
+                page.keyboard.press("Shift+ArrowUp")
+                with page.expect_response("**/api/code/apply"):
+                    page.keyboard.press("1")
+                expected = text.split(" Three")[0]
+                with sqlite3.connect(project) as saved:
+                    assert saved.execute(
+                        "SELECT start_offset, end_offset, selected_text FROM annotation"
+                    ).fetchall() == [(0, len(expected), expected)]
+                page.keyboard.press("Shift+ArrowUp")
+                assert page.evaluate("window.__aceLastSelection.start") == 0
+                page.keyboard.press("ArrowDown")
+                assert page.evaluate("window.__aceLastSelection") is None
+            finally:
+                browser.close()

@@ -18,7 +18,7 @@ BASE = "http://127.0.0.1:18146"
 
 @pytest.mark.slow
 @pytest.mark.parametrize("browser_name", ["chromium", "firefox", "webkit"])
-@pytest.mark.parametrize("action", ["apply", "remove"])
+@pytest.mark.parametrize("action", ["apply", "remove", "queue"])
 def test_page_is_not_faded_or_blocked_while_saving(tmp_path, browser_name, action):
     sync_api = pytest.importorskip("playwright.sync_api")
     project = tmp_path / "busy.ace"
@@ -40,7 +40,7 @@ def test_page_is_not_faded_or_blocked_while_saving(tmp_path, browser_name, actio
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
                 held = []
                 path_held = (
-                    "/api/code/apply-sentence" if action == "apply"
+                    "/api/code/apply-sentence" if action != "remove"
                     else "/api/code/delete-annotation"
                 )
 
@@ -72,7 +72,7 @@ def test_page_is_not_faded_or_blocked_while_saving(tmp_path, browser_name, actio
                 page.locator(".ace-ht-row--code").first.wait_for()
                 button = page.locator(
                     f'.ace-ht-row[data-code-id="{code_id}"] .ace-ht-chip'
-                    if action == "apply" else ".ace-applied-annotation-remove"
+                    if action != "remove" else ".ace-applied-annotation-remove"
                 ).first
                 button.dblclick(force=True, timeout=5000)
                 while not held:
@@ -87,6 +87,20 @@ def test_page_is_not_faded_or_blocked_while_saving(tmp_path, browser_name, actio
                 page.locator(".ace-sentence").nth(1).click(timeout=2000)
                 assert page.evaluate("window.__aceFocusIndex") == 1
 
+                if action == "queue":
+                    page.evaluate("""() => {
+                        window.sent = [];
+                        document.addEventListener("htmx:beforeRequest", e => {
+                            window.sent.push(e.detail.requestConfig.path);
+                        });
+                        document.querySelector("#nav-flag-btn").click();
+                    }""")
+                    assert page.evaluate("window.sent") == []
+                    with page.expect_response("**/api/code/flag", timeout=5000):
+                        answer(held[0])
+                    assert conn.execute("SELECT flagged FROM assignment").fetchone()[0] == 1
+                    return
+
                 # The double-click above must still count as one action.
                 answer(held[0])
                 page.wait_for_function("!document.body.classList.contains('htmx-request')")
@@ -95,7 +109,7 @@ def test_page_is_not_faded_or_blocked_while_saving(tmp_path, browser_name, actio
                 live = conn.execute(
                     "SELECT COUNT(*) FROM annotation WHERE deleted_at IS NULL"
                 ).fetchone()[0]
-                assert live == (1 if action == "apply" else 0)
+                assert live == (1 if action != "remove" else 0)
             finally:
                 browser.close()
     conn.close()

@@ -85,12 +85,32 @@
     syncAppliedFocusables();
   }
 
-  function moveSentence(delta) {
+  function moveSentence(delta, extend = false) {
     const sentences = getSentences();
     if (!sentences.length) return;
     let idx = Number(window.__aceFocusIndex);
     if (!Number.isFinite(idx) || idx < 0) idx = delta > 0 ? -1 : sentences.length;
-    focusSentence(idx + delta);
+    const next = Math.max(0, Math.min(idx + delta, sentences.length - 1));
+    const anchor = window.__aceLastSelection?.sentenceAnchor ?? idx;
+    window.__aceLastSelection = null;
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    focusSentence(next);
+    if (!extend || next === anchor || !sentences[anchor]) return;
+
+    const first = sentences[Math.min(anchor, next)];
+    const last = sentences[Math.max(anchor, next)];
+    const range = document.createRange();
+    range.setStart(first, 0);
+    range.setEnd(last, last.childNodes.length);
+    selection.addRange(range);
+    // The server uses source offsets to preserve paragraph gaps and Unicode.
+    window.__aceLastSelection = {
+      sentenceAnchor: anchor,
+      start: Number(first.dataset.start),
+      end: Number(last.dataset.end),
+      text: range.toString(),
+    };
   }
 
   function focusCodebook() {
@@ -350,19 +370,13 @@
   function handleSourceKey(event) {
     const key = event.key;
     if (event.metaKey || event.ctrlKey || event.altKey) return false;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      moveSentence(key === "ArrowDown" ? 1 : -1, event.shiftKey);
+      return true;
+    }
     if (event.shiftKey) return false;
-    if (key === "ArrowDown") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      moveSentence(1);
-      return true;
-    }
-    if (key === "ArrowUp") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      moveSentence(-1);
-      return true;
-    }
     if (key === "ArrowLeft") {
       event.preventDefault();
       event.stopImmediatePropagation();

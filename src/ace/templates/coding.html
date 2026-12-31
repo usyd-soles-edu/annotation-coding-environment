@@ -101,6 +101,7 @@ rect.ace-flash-{{ code["id"] }} {
   {# Hidden HTMX triggers #}
   <div id="htmx-triggers" class="ace-hidden">
     <button id="trigger-flag"
+            hx-sync="body:queue all"
             hx-post="/api/code/flag"
             hx-target="#text-panel"
             hx-swap="outerHTML">Flag</button>
@@ -493,7 +494,8 @@ rect.ace-flash-{{ code["id"] }} {
         var start = parseInt(sentences[i].dataset.start, 10);
         var end = parseInt(sentences[i].dataset.end, 10);
         if (offset >= start && offset < end) {
-          sentences[i].scrollIntoView({ behavior: "smooth", block: "center" });
+          window.__aceFocusIndex = i;
+          sentences[i].scrollIntoView({ behavior: "instant", block: "center" });
           sentences[i].classList.add("ace-flash-sentence");
           setTimeout(function() {
             sentences[i].classList.remove("ace-flash-sentence");

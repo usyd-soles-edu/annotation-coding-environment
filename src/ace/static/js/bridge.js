@@ -593,6 +593,17 @@
     return true;
   }
 
+  const seenHints = new Set();
+  function _firstHint(key) {
+    if (seenHints.has(key)) return false;
+    seenHints.add(key);
+    try {
+      if (localStorage.getItem(key) === "1") return false;
+      localStorage.setItem(key, "1");
+    } catch (_) {}
+    return true;
+  }
+
   document.addEventListener("focusin", function (e) {
     const t = e.target;
     if (!t || !t.closest) return;
@@ -607,14 +618,13 @@
       const fromTextPanel = e.relatedTarget && e.relatedTarget.closest
         && e.relatedTarget.closest("#text-panel");
       if (fromTextPanel
-          && !localStorage.getItem("ace-tab-hint-seen")
           && document.getElementById("text-panel")
-          && typeof window._setStatus === "function") {
+          && typeof window._setStatus === "function"
+          && _firstHint("ace-tab-hint-seen")) {
         window._setStatus(
           "Tab moves between panels · ⌥→ to move into a folder",
           "ok",
         );
-        localStorage.setItem("ace-tab-hint-seen", "1");
       }
     } else if (t.closest("#ace-right-inspector")) {
       _setActiveZone("applied");
@@ -660,12 +670,12 @@
     window.__aceFocusIndex = idx;
     let el = sentences[idx];
     el.classList.add("ace-sentence--focused");
-    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    el.scrollIntoView({ block: "nearest", behavior: "instant" });
     _scheduleCodeCues();
   }
 
   function _restoreFocus() {
-    // Delay until after HTMX settling completes (outerHTML swap replaces DOM)
+    // Restore against the live text panel before its first paint.
     requestAnimationFrame(function () {
       // Keep focus on controls outside the replaced text panel. The sidebar
       // may still be loading its tree after an OOB replacement.
@@ -916,19 +926,20 @@
   }, true);  // capture phase — runs before the single-key handler below
 
   /* ================================================================
-   * 5. Apply code — uses parameter queue to avoid hx-sync race condition
-   *
-   * IMPORTANT: Do NOT use setAttribute("hx-vals") + htmx.trigger() on
-   * shared hidden buttons. With hx-sync="this:queue all", queued requests
-   * read hx-vals at execution time (not queue time), so rapid keypresses
-   * overwrite each other's params. Instead, push params into a queue and
-   * inject them via htmx:configRequest at request time.
+   * 5. Coding actions share the body queue. HTMX resolves its promise
+   * when queued, so restore focus only in the text panel's afterSettle.
    * ================================================================ */
 
-  // Apply/delete use htmx.ajax() directly instead of hidden trigger buttons
-  // to avoid issues with hx-sync queuing and param injection timing.
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    // An earlier queued action may have replaced the original panel.
+    const target = event.detail.target;
+    if (target?.id === "text-panel" && !target.isConnected) {
+      const panel = document.getElementById("text-panel");
+      if (panel) event.detail.target = panel;
+    }
+  });
 
-  function _applyCodeToSentence(codeId, afterApply) {
+  function _applyCodeToSentence(codeId) {
     if (_codeApplicationDisabled()) return false;
     if (!Number.isFinite(window.__aceFocusIndex) || window.__aceFocusIndex < 0) return false;
 
@@ -940,9 +951,6 @@
         sentence_index: window.__aceFocusIndex,
         current_index: window.__aceCurrentIndex,
       },
-    }).then(function () {
-      _restoreFocus();
-      if (typeof afterApply === "function") afterApply();
     });
 
     window.__aceLastCodeId = codeId;
@@ -950,7 +958,7 @@
     return request;
   }
 
-  function _applyCodeToSelection(codeId, afterApply) {
+  function _applyCodeToSelection(codeId) {
     if (_codeApplicationDisabled()) return false;
     const sel = window.__aceLastSelection;
     if (!sel) return false;
@@ -965,9 +973,6 @@
         selected_text: sel.text,
         current_index: window.__aceCurrentIndex,
       },
-    }).then(function () {
-      _restoreFocus();
-      if (typeof afterApply === "function") afterApply();
     });
 
     window.__aceLastCodeId = codeId;
@@ -988,7 +993,7 @@
         sentence_index: window.__aceFocusIndex,
         current_index: window.__aceCurrentIndex,
       },
-    }).then(_restoreFocus);
+    });
   }
 
   function _deleteAppliedAnnotation(annotationId) {
@@ -1002,7 +1007,7 @@
         annotation_id: annotationId,
         current_index: window.__aceCurrentIndex || 0,
       },
-    }).then(_restoreFocus);
+    });
   }
 
   window.aceDeleteSentenceAnnotation = _deleteSentenceAnnotation;
@@ -1579,10 +1584,7 @@
   // One-shot status hint when a code hotkey is pressed but the codebook has
   // no codes yet. Gated by localStorage so it never nags. See issue #75.
   function _maybeNoCodeHint() {
-    try {
-      if (localStorage.getItem("ace-no-code-hint-seen") === "1") return;
-      localStorage.setItem("ace-no-code-hint-seen", "1");
-    } catch (_) {}
+    if (!_firstHint("ace-no-code-hint-seen")) return;
     if (typeof window._setStatus === "function") {
       window._setStatus("No codes yet \u2014 add one in the codebook", "ok");
     }
@@ -1712,7 +1714,7 @@
     if (!host) return;
     const st = _aceSourceGridState;
     const total = st.sources.length;
-    if (total === 0) { host.replaceChildren(); return; }
+    if (total === 0) { st.refreshMarkers = null; host.replaceChildren(); return; }
 
     const W = host.clientWidth || 240;
     const H = 38;
@@ -1722,21 +1724,7 @@
 
     const nPoints = Math.max(40, Math.min(160, Math.floor(innerW / 4)));
     let maxCount = 1;
-    const flaggedXs = new Set();
-    const noteXs = new Set();
-    let flaggedCount = 0;
-    let noteCount = 0;
-    for (let k = 0; k < total; k++) {
-      const source = st.sources[k];
-      if (source.count > maxCount) maxCount = source.count;
-      if (source.flagged || source.note) {
-        // Sources closer than one pixel share a tick, keeping the SVG path
-        // bounded by the sparkline width even for large projects.
-        const x = Math.round(padX + (k / denom) * innerW);
-        if (source.flagged) { flaggedXs.add(x); flaggedCount++; }
-        if (source.note) { noteXs.add(x); noteCount++; }
-      }
-    }
+    for (const source of st.sources) maxCount = Math.max(maxCount, source.count);
 
     // One vertex per source so peaks land exactly at playhead positions.
     // Downsample with interpolation only when total exceeds the render
@@ -1794,18 +1782,37 @@
       x: vpX1.toFixed(1), y: 0,
       width: vpW.toFixed(1), height: H,
     }));
-    if (flaggedXs.size) {
-      svg.appendChild(mk("path", {
-        class: "spark-flag-ticks",
-        d: [...flaggedXs].map(x => `M${x},${H - 11}v6`).join(" "),
-      }));
-    }
-    if (noteXs.size) {
-      svg.appendChild(mk("path", {
-        class: "spark-note-ticks",
-        d: [...noteXs].map(x => `M${x},${H - 4}v5`).join(" "),
-      }));
-    }
+    // Marker updates leave the density curve, playhead and tile nodes intact.
+    st.refreshMarkers = function () {
+      const counts = [];
+      for (const [key, className, y, height] of [
+        ["flagged", "spark-flag-ticks", H - 11, 6],
+        ["note", "spark-note-ticks", H - 4, 5],
+      ]) {
+        const ticks = new Set();
+        let count = 0;
+        st.sources.forEach((source, index) => {
+          if (!source[key]) return;
+          count++;
+          ticks.add(Math.round(padX + (index / denom) * innerW));
+        });
+        counts.push(count);
+        let path = svg.querySelector("." + className);
+        if (!count) {
+          path?.remove();
+          continue;
+        }
+        if (!path) {
+          path = mk("path", { class: className });
+          svg.insertBefore(path, svg.querySelector(".spark-playhead"));
+        }
+        path.setAttribute("d", [...ticks].map(x => `M${x},${y}v${height}`).join(" "));
+      }
+      host.setAttribute("aria-label",
+        `Source density overview: ${counts[0]} flagged (orange ticks), ` +
+        `${counts[1]} with notes (gold ticks). Click to jump to a range`);
+    };
+    st.refreshMarkers();
     svg.appendChild(mk("line", {
       class: "spark-playhead",
       x1: playX, x2: playX, y1: 0, y2: H,
@@ -1835,9 +1842,7 @@
     });
 
     host.replaceChildren(svg);
-    host.setAttribute("aria-label",
-      `Source density overview: ${flaggedCount} flagged (orange ticks), ` +
-      `${noteCount} with notes (gold ticks). Click to jump to a range`);
+
   }
 
   function _aceTileCols() {
@@ -2050,6 +2055,17 @@
     _aceRenderSparkline();
   };
 
+  function _updateSourceMarker(blob, source, marker, active) {
+    const state = _aceSourceGridState;
+    // As with count patches, keep the live change in memory and invalidate
+    // the server snapshot without serialising the entire source list.
+    delete blob.dataset.snapshotVersion;
+    state.tilesEl?.querySelector(`[data-source-index="${source.index}"]`)
+      ?.classList.toggle(marker, active);
+    state.refreshMarkers?.();
+    _aceUpdateInspector();
+  }
+
   function _aceSetSourceFlag(sourceIndex, flagged) {
     const blob = document.getElementById("ace-sources-data");
     if (!blob) return;
@@ -2057,9 +2073,7 @@
     const source = sources[sourceIndex];
     if (!source || source.index !== sourceIndex) return;
     source.flagged = flagged;
-    delete blob.dataset.snapshotVersion;
-    blob.textContent = JSON.stringify(sources);
-    window._aceRenderSourceGrid();
+    _updateSourceMarker(blob, source, "flagged", flagged);
   }
 
   window._aceSetSourceNote = function (sourceId, hasNote) {
@@ -2069,9 +2083,7 @@
     const source = sources.find(s => s.source_id === sourceId);
     if (!source) return;
     source.note = hasNote;
-    delete blob.dataset.snapshotVersion;
-    blob.textContent = JSON.stringify(sources);
-    window._aceRenderSourceGrid();
+    _updateSourceMarker(blob, source, "note", hasNote);
   };
 
   /* ================================================================
@@ -2188,8 +2200,7 @@
       const codeId = appliedCodeRow.dataset.codeId;
       const dataEl = document.getElementById("ace-ann-data");
       if (!dataEl) return;
-      const matching = JSON.parse(dataEl.dataset.annotations || "[]")
-        .filter(function (a) { return a.code_id === codeId; });
+      const matching = _annotationsFor(dataEl, codeId);
       _renderFlashRects(matching);
       return;
     }
@@ -2199,7 +2210,7 @@
       const annotationId = appliedAnnotationRow.dataset.annotationId;
       const dataEl = document.getElementById("ace-ann-data");
       if (!dataEl) return;
-      const matching = JSON.parse(dataEl.dataset.annotations || "[]")
+      const matching = _annotationsFor(dataEl)
         .filter(function (a) { return a.id === annotationId; });
       _renderFlashRects(matching);
       return;
@@ -2286,7 +2297,7 @@
     if (!annDataEl) return;
     let annotations;
     try {
-      annotations = JSON.parse(annDataEl.dataset.annotations || "[]");
+      annotations = _annotationsFor(annDataEl);
     } catch (err) {
       return;
     }
@@ -2298,9 +2309,7 @@
    * 4xx error feedback — surface HTMX error bodies in the status bar
    * ================================================================ */
 
-  // The declarative flag button uses #coding-workspace as its HTMX sync
-  // owner, while programmatic navigation uses body. A flag response can
-  // therefore arrive after the destination source is already visible.
+  // Guard against a late flag response after the visible source has changed.
   document.addEventListener("htmx:beforeOnLoad", function (e) {
     if (e.detail?.requestConfig?.path !== "/api/code/flag") return;
     const sourceIndex = Number(e.detail.requestConfig.parameters?.source_index);
@@ -2480,6 +2489,13 @@
     const xhr = (evt.detail || {}).xhr;
     if (xhr) _statusRevisionAtRequest.set(xhr, _statusRevision);
   });
+  document.addEventListener("htmx:afterSwap", function (evt) {
+    const id = evt.detail?.target?.id;
+    if (id !== "text-panel" && id !== "coding-workspace") return;
+    _schedulePaint();
+    _restoreFocus();
+  });
+
   document.addEventListener("htmx:afterSettle", function (evt) {
     const statusEvent = document.getElementById("ace-statusbar-event");
     const xhr = (evt.detail || {}).xhr;
@@ -2523,10 +2539,15 @@
 
     const codingTarget = target.id === "text-panel" || target.id === "coding-workspace";
     const sidebarTarget = target.id === "code-sidebar" || target.id === "coding-workspace";
-    if (codingTarget) {
-      _syncCodingTextControls();
-      _restoreFocus();
-      _paintSvg();
+
+
+    // HTMX settles the class attribute of matching sentence IDs after the
+    // first frame. Restore just the underline without moving keyboard focus.
+    if (codingTarget && window.__aceFocusIndex >= 0) {
+      const sentence = document.getElementById("s-" + window.__aceFocusIndex);
+      if (sentence && !sentence.classList.contains("ace-sentence--focused")) {
+        sentence.classList.add("ace-sentence--focused");
+      }
     }
 
     if (codingTarget || sidebarTarget) {
@@ -2542,7 +2563,11 @@
       } else if (codingTarget) {
         _syncCodeCounts();
       }
-      _rerenderSourceGridIfPresent();
+      // Flag responses only announce the change. beforeOnLoad already
+      // patched the tile and sparkline without replacing either.
+      if (evt.detail.requestConfig?.path !== "/api/code/flag") {
+        _rerenderSourceGridIfPresent();
+      }
     }
 
     // Auto-open dialogs
@@ -2699,6 +2724,7 @@
       popover.appendChild(swatch);
     });
 
+    popover.style.visibility = "hidden";
     document.body.appendChild(popover);
     _activeColourPopover = popover;
     _colourPopoverInvoker = invoker || row;
@@ -2712,6 +2738,7 @@
     top = Math.max(8, Math.min(top, window.innerHeight - popoverHeight - 8));
     popover.style.left = `${left}px`;
     popover.style.top = `${top}px`;
+    popover.style.visibility = "";
     popover.querySelector("button")?.focus();
 
     setTimeout(function () {
@@ -3080,7 +3107,7 @@
       });
       menu.appendChild(btn);
     });
-    _focusMenuItem(menu, 0);
+    if (!menu.style.visibility) _focusMenuItem(menu, 0);
   }
 
   function _renderContextMenu(items, x, y, invoker) {
@@ -3090,6 +3117,7 @@
     menu.className = "ace-context-menu";
     menu.setAttribute("role", "menu");
     menu.setAttribute("aria-label", "Codebook actions");
+    menu.style.visibility = "hidden";
     document.body.appendChild(menu);
     _activeCodeMenu = menu;
     document.addEventListener("keydown", _onMenuKeydown, true);
@@ -3104,6 +3132,8 @@
     const top = y + mh > window.innerHeight ? Math.max(0, y - mh) : y;
     menu.style.left = left + "px";
     menu.style.top = top + "px";
+    menu.style.visibility = "";
+    _focusMenuItem(menu, 0);
 
     setTimeout(function () {
       if (_activeCodeMenu !== menu) return;
@@ -3154,9 +3184,9 @@
     // #ace-statusbar-event. No client-side status message here.
     const isSelection = !!window.__aceLastSelection;
     if (isSelection) {
-      return _applyCodeToSelection(codeId, null);
+      return _applyCodeToSelection(codeId);
     } else if (window.__aceFocusIndex >= 0) {
-      return _applyCodeToSentence(codeId, null);
+      return _applyCodeToSentence(codeId);
     } else {
       return false;
     }
@@ -3546,6 +3576,14 @@
   // ResizeObserver state — single observer re-attached after each paint.
   let _resizeObserver = null;
   let _paintRaf = null;
+  let lastBodySize = "";
+  function _schedulePaint() {
+    if (_paintRaf !== null) return;
+    _paintRaf = requestAnimationFrame(function () {
+      _paintRaf = null;
+      _paintSvg();
+    });
+  }
   let _observedBody = null;
 
   // Flash cleanup timeout — module-level so rapid flashes (chip click,
@@ -3627,15 +3665,8 @@
     if (svg) {
       svg.querySelectorAll("rect.ace-code-preview").forEach(function (el) { el.remove(); });
     }
-    document.querySelectorAll(".ace-applied-code-row.is-code-preview").forEach(function (row) {
-      row.classList.remove("is-code-preview");
-    });
-    document.querySelectorAll(".ace-applied-annotation-row.is-code-preview").forEach(function (row) {
-      row.classList.remove("is-code-preview");
-    });
-    document.querySelectorAll(".ace-applied-timeline-marker.is-code-preview").forEach(function (marker) {
-      marker.classList.remove("is-code-preview");
-    });
+    document.getElementById("ace-applied-codes-panel")
+      ?.querySelectorAll(".is-code-preview").forEach(row => row.classList.remove("is-code-preview"));
   }
 
   function _renderAppliedCodePreviewRects(annotations) {
@@ -3683,6 +3714,24 @@
     }
   }
 
+  // HTMX replaces the data node when annotations change. Reuse its parsed
+  // array across paint, hover and click until the payload changes.
+  const annotationCache = new WeakMap();
+  function _annotationsFor(node, codeId) {
+    const raw = node.dataset.annotations || "[]";
+    let entry = annotationCache.get(node);
+    if (entry?.raw !== raw) {
+      entry = { raw, rows: JSON.parse(raw), byCode: new Map() };
+      for (const annotation of entry.rows) {
+        const id = annotation.code_id;
+        if (!entry.byCode.has(id)) entry.byCode.set(id, []);
+        entry.byCode.get(id).push(annotation);
+      }
+      annotationCache.set(node, entry);
+    }
+    return codeId === undefined ? entry.rows : entry.byCode.get(codeId) || [];
+  }
+
   function _setAppliedCodePreview(codeId) {
     _clearAppliedCodePreview();
     if (!codeId) return;
@@ -3690,15 +3739,14 @@
     if (!dataEl) return;
     let matching;
     try {
-      matching = JSON.parse(dataEl.dataset.annotations || "[]")
-        .filter(function (a) { return a.code_id === codeId; });
+      matching = _annotationsFor(dataEl, codeId);
     } catch (err) {
       return;
     }
-    document.querySelectorAll('.ace-applied-code-row[data-code-id="' + codeId + '"]').forEach(function (row) {
+    document.querySelectorAll('.ace-applied-code-row[data-code-id="' + CSS.escape(codeId) + '"]').forEach(function (row) {
       row.classList.add("is-code-preview");
     });
-    document.querySelectorAll('.ace-applied-timeline-marker[data-code-id="' + codeId + '"]').forEach(function (marker) {
+    document.querySelectorAll('.ace-applied-timeline-marker[data-code-id="' + CSS.escape(codeId) + '"]').forEach(function (marker) {
       marker.classList.add("is-code-preview");
     });
     _renderAppliedCodePreviewRects(matching);
@@ -3711,15 +3759,15 @@
     if (!dataEl) return;
     let matching;
     try {
-      matching = JSON.parse(dataEl.dataset.annotations || "[]")
+      matching = _annotationsFor(dataEl)
         .filter(function (a) { return a.id === annotationId; });
     } catch (err) {
       return;
     }
-    document.querySelectorAll('.ace-applied-annotation-row[data-annotation-id="' + annotationId + '"]').forEach(function (row) {
+    document.querySelectorAll('.ace-applied-annotation-row[data-annotation-id="' + CSS.escape(annotationId) + '"]').forEach(function (row) {
       row.classList.add("is-code-preview");
     });
-    document.querySelectorAll('.ace-applied-timeline-marker[data-annotation-id="' + annotationId + '"]').forEach(function (marker) {
+    document.querySelectorAll('.ace-applied-timeline-marker[data-annotation-id="' + CSS.escape(annotationId) + '"]').forEach(function (marker) {
       marker.classList.add("is-code-preview");
     });
     _renderAppliedCodePreviewRects(matching);
@@ -3739,12 +3787,12 @@
   function _attachResizeObserver(body) {
     if (_observedBody === body) return;
     if (!_resizeObserver) {
-      _resizeObserver = new ResizeObserver(function () {
-        if (_paintRaf) cancelAnimationFrame(_paintRaf);
-        _paintRaf = requestAnimationFrame(function () {
-          _paintSvg();
-          _paintRaf = null;
-        });
+      _resizeObserver = new ResizeObserver(function (entries) {
+        for (const entry of entries) {
+          if (entry.target !== _observedBody) continue;
+          const size = entry.target.offsetWidth + ":" + entry.target.offsetHeight;
+          if (size !== lastBodySize) _schedulePaint();
+        }
       });
     } else if (_observedBody) {
       _resizeObserver.unobserve(_observedBody);
@@ -3770,42 +3818,14 @@
     }
   }
 
-  /**
-   * Paint all annotation highlights as SVG <rect> elements inside
-   * #ace-hl-overlay. Reads annotation data from #ace-ann-data, builds a
-   * Range per annotation, normalises getClientRects() into per-line rects,
-   * and emits one <rect class="ace-hl-{cid}"> element per visual line.
-   */
   function _buildCodeMetaLookup() {
     const meta = new Map();
-    const styleEl = document.getElementById("code-colours");
-    if (styleEl && styleEl.textContent) {
-      const re = /rect\.ace-hl-([^\s{]+)\s*\{[^}]*fill:\s*rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g;
-      let match;
-      while ((match = re.exec(styleEl.textContent)) !== null) {
-        const cid = match[1];
-        meta.set(cid, {
-          name: "",
-          colour: "rgb(" + match[2] + ", " + match[3] + ", " + match[4] + ")",
-        });
-      }
-    }
-    document.querySelectorAll("[data-code-id]").forEach(function (el) {
-      const cid = el.getAttribute("data-code-id");
-      if (!cid) return;
-      const entry = meta.get(cid) || { name: "", colour: "" };
-      let name = el.getAttribute("data-code-name");
-      if (!name) {
-        const nameEl = el.querySelector && el.querySelector(".ace-applied-code-name");
-        if (nameEl) name = nameEl.textContent.trim();
-      }
-      if (name && !entry.name) entry.name = name;
-      if (!entry.colour) {
-        const rowColour = (el.getAttribute && el.getAttribute("data-colour")) ||
-          (el.style && el.style.getPropertyValue("--row-colour").trim());
-        if (rowColour) entry.colour = rowColour;
-      }
-      meta.set(cid, entry);
+    const panel = document.getElementById("ace-applied-codes-panel");
+    panel?.querySelectorAll(".ace-applied-code-row[data-code-id]").forEach(row => {
+      meta.set(row.dataset.codeId, {
+        name: row.querySelector(".ace-applied-code-name")?.textContent.trim(),
+        colour: row.dataset.colour,
+      });
     });
     return meta;
   }
@@ -3925,7 +3945,7 @@
     let annotations;
     try {
       sentRanges = JSON.parse(dot.dataset.sentRanges);
-      annotations = JSON.parse(dataEl.dataset.annotations || "[]");
+      annotations = _annotationsFor(dataEl, cid);
     } catch (err) {
       return;
     }
@@ -3942,7 +3962,7 @@
       }
     }
     _clearAppliedCodePreview();
-    document.querySelectorAll('.ace-applied-code-row[data-code-id="' + cid + '"]').forEach(function (row) {
+    document.querySelectorAll('.ace-applied-code-row[data-code-id="' + CSS.escape(cid) + '"]').forEach(function (row) {
       row.classList.add("is-code-preview");
     });
     _renderAppliedCodePreviewRects(matching);
@@ -3961,13 +3981,14 @@
     const svg = document.getElementById("ace-hl-overlay");
     if (!svg) { _detachResizeObserver(); return; }
 
+    lastBodySize = body.offsetWidth + ":" + body.offsetHeight;
     // Clear existing highlight rects (preserve any in-flight flash rects)
     svg.querySelectorAll('rect[data-ace-hl="1"]').forEach(function (el) { el.remove(); });
     svg.querySelectorAll("rect.ace-code-preview").forEach(function (el) { el.remove(); });
 
     const dataEl = document.getElementById("ace-ann-data");
     if (!dataEl) return;
-    const annotations = JSON.parse(dataEl.dataset.annotations || "[]");
+    const annotations = _annotationsFor(dataEl);
     if (!annotations.length) {
       _renderOverlapGutter(body, [], 0, 0);
       _attachResizeObserver(body);
@@ -4620,6 +4641,19 @@
     dropdown.hidden = !open;
   }
 
+  function refreshCodingPreferences() {
+    if (!document.getElementById("coding-workspace")) return;
+    _syncCodingTextControls();
+    _scheduleCodeCues();
+    _schedulePaint();
+  }
+  window.addEventListener("ace:preferences-changed", refreshCodingPreferences);
+  window.addEventListener("storage", function(event) {
+    if (!event.key || [CODING_TEXT_SIZE_KEY, CODING_TEXT_WIDTH_KEY, CODE_CUES_ENABLED_KEY].includes(event.key)) {
+      refreshCodingPreferences();
+    }
+  });
+
   function _syncCodingTextControls() {
     const size = _currentCodingTextSize();
     const width = _currentCodingTextWidth();
@@ -4653,9 +4687,7 @@
       window.ACE_PREFS.set(CODING_TEXT_SIZE_KEY, String(normalised));
     } catch (_) {}
     _syncCodingTextControls();
-    requestAnimationFrame(function () {
-      _paintSvg();
-    });
+    _schedulePaint();
   }
 
   function _setCodingTextWidth(width) {
@@ -4664,9 +4696,7 @@
       window.ACE_PREFS.set(CODING_TEXT_WIDTH_KEY, normalised);
     } catch (_) {}
     _syncCodingTextControls();
-    requestAnimationFrame(function () {
-      _paintSvg();
-    });
+    _schedulePaint();
   }
 
   function _setCodingTextIndex(index) {
@@ -5457,7 +5487,7 @@
     _initResize();
     _initNarrowPan();
     _syncSidebarAfterSwap({ gridResize: true });
-    _paintSvg();
+    _schedulePaint();
     _setAmbient();
     _initCodePeek();
     _initCodingTextControls();
@@ -5466,7 +5496,7 @@
     // Auto-focus first sentence so keyboard works immediately
     const sentences = _getSentences();
     if (sentences.length > 0) {
-      _focusSentence(0);
+      _focusSentence(window.__aceFocusIndex >= 0 ? window.__aceFocusIndex : 0);
     }
     _focusTextPanel();
   });

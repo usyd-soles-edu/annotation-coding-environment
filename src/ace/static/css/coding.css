@@ -975,29 +975,21 @@ body[data-chord-buffer] .ace-ht-chip--chord:not(.ace-chord-match) {
  * the parent chip's border/background doesn't stretch past the text when
  * the chip is in an "active" state (flagged, has-note). Keyboard users
  * see it via focus-visible. */
+.ace-flag-chip, .ace-note-pill { position: relative; }
 .ace-hint--hover {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  pointer-events: none;
+  background: var(--ace-paper);
   opacity: 0;
-  max-width: 0;
-  min-width: 0;
-  margin-left: 0;
-  padding-left: 0;
-  padding-right: 0;
-  border-width: 0;
-  overflow: hidden;
-  transition: max-width 0.14s ease, margin-left 0.14s ease,
-              padding 0.14s ease, border-width 0.14s ease,
-              opacity 0.1s ease 0.04s;
+  transition: opacity 0.1s ease;
 }
 .ace-flag-btn:hover .ace-hint--hover,
 .ace-flag-btn:focus-visible .ace-hint--hover,
 .ace-note-pill:hover .ace-hint--hover,
 .ace-note-pill:focus-visible .ace-hint--hover {
   opacity: 1;
-  max-width: 40px;
-  min-width: 16px;
-  margin-left: 6px;
-  padding: 0 4px;
-  border-width: 1px;
 }
 
 .ace-sidebar-empty {
@@ -1104,7 +1096,7 @@ body[data-chord-buffer] .ace-ht-chip--chord:not(.ace-chord-match) {
   max-width: var(--ace-coding-text-width);
   margin-left: auto;
   margin-right: auto;
-  padding: var(--ace-space-6) var(--ace-space-8) var(--ace-space-6) 44px;
+  padding: var(--ace-space-6) var(--ace-space-8) var(--ace-space-6) 60px;
   outline: none;
   line-height: 2;
   font-size: var(--ace-font-size-base);
@@ -2443,8 +2435,14 @@ body[data-platform="other"] .ace-hint-meta::before { content: "Ctrl"; }
 /* ---- Flash sentence highlight ---- */
 
 .ace-flash-sentence {
-  background: rgba(255, 235, 59, 0.3);
-  transition: background 1.5s ease;
+  background-color: rgba(255, 235, 59, 0.3);
+}
+
+/* Show the linked passage immediately and fade only when the flash ends. */
+@media (prefers-reduced-motion: no-preference) {
+  .ace-sentence:not(.ace-flash-sentence) {
+    transition: background-color 450ms ease-out;
+  }
 }
 
 /* ================================================================
@@ -2509,7 +2507,7 @@ html[data-ace-note-open="1"] .ace-note-drawer {
   transform: translateX(0);
 }
 
-body:has(#note-textarea:focus) .ace-note-drawer {
+.ace-note-drawer:has(#note-textarea:focus) {
   box-shadow: inset 0 0 0 2px var(--ace-note-accent);
 }
 
@@ -2556,7 +2554,7 @@ html[data-ace-note-open="1"] .ace-note-mode-indicator::before {
   border-radius: 3px;
 }
 
-body:has(#note-textarea:focus) .ace-note-mode-indicator::before {
+.ace-note-drawer:has(#note-textarea:focus) .ace-note-mode-indicator::before {
   content: "Edit · Esc to stop";
   font-size: 11px;
   background: #fff3e0;
@@ -2576,7 +2574,7 @@ html[data-ace-note-open="1"] .ace-note-drawer .ace-note-textarea {
   caret-color: transparent;
 }
 
-body:has(#note-textarea:focus) .ace-note-drawer .ace-note-textarea {
+html[data-ace-note-open="1"] .ace-note-drawer #note-textarea:focus {
   background: #ffffff;
   caret-color: var(--ace-text, #212121);
 }
@@ -2667,12 +2665,12 @@ html:not([data-ace-grid-collapsed="1"]) .ace-sidebar-grid {
   margin-left: var(--ace-space-2);
   font-weight: var(--ace-weight-semibold);
 }
-.ace-grid-header[aria-expanded="false"]::after { content: "Show"; }
+html[data-ace-grid-collapsed="1"] .ace-grid-header::after { content: "Show"; }
 .ace-grid-chevron {
   transition: transform var(--ace-transition);
   flex-shrink: 0;
 }
-.ace-grid-header[aria-expanded="false"] .ace-grid-chevron {
+html[data-ace-grid-collapsed="1"] .ace-grid-chevron {
   transform: rotate(-90deg);
 }
 
