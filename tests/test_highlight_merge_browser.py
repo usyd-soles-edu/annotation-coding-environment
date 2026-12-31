@@ -88,6 +88,46 @@ def test_linked_sentence_highlight_fades_without_moving_focus(tmp_path, engine, 
                 browser.close()
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("engine", ["chromium", "firefox", "webkit"])
+def test_single_source_highlights_survive_apply_undo_redo_without_a_map(tmp_path, engine):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    project = tmp_path / "single.ace"
+    conn = create_project(str(project), "Single source")
+    coder_id = list_coders(conn)[0]["id"]
+    add_source(conn, "S1", "One sentence.", "row")
+    code_id = add_code(conn, "Alpha", "#336699")
+    conn.close()
+
+    with TestClient(create_app(), base_url="http://127.0.0.1:8080") as client:
+        client.app.state.project_path = str(project)
+        client.app.state.coder_id = coder_id
+        with sync_api.sync_playwright() as playwright:
+            browser = getattr(playwright, engine).launch()
+            try:
+                page = browser.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.route("http://127.0.0.1:8080/**",
+                           lambda route: _serve_from_test_client(client, route))
+                page.goto("http://127.0.0.1:8080/code")
+                page.locator(".ace-ht-row--code").first.wait_for()
+                assert page.locator("#ace-sources-data").count() == 0
+                page.locator(".ace-sentence").click()
+                highlight = page.locator(f"#ace-hl-overlay rect.ace-hl-{code_id}")
+                count = page.locator(f'.ace-ht-row[data-item-id="{code_id}"] .ace-ht-count')
+                for key, expected in (("1", 1), ("z", 0), ("Shift+z", 1)):
+                    page.keyboard.press(key)
+                    sync_api.expect(count).to_have_text("1" if expected else "")
+                    sync_api.expect(highlight).to_have_count(expected)
+                page.reload()
+                sync_api.expect(highlight).to_have_count(1)
+                sync_api.expect(count).to_have_text("1")
+                assert errors == []
+            finally:
+                browser.close()
+
+
 def _highlight_geometry(tmp_path, engine, text, *, fractional_line_height=False):
     sync_api = pytest.importorskip("playwright.sync_api")
     project = tmp_path / "long-highlight.ace"
